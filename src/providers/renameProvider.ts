@@ -132,6 +132,9 @@ export class LLVMIRRenameProvider implements vscode.RenameProvider {
         if (!definition && actualKind !== SymbolKind.Label) {
             throw new Error('Cannot find symbol definition');
         }
+        if (definition?.implicit) {
+            throw new Error('Cannot rename an implicitly numbered value');
+        }
 
         // Get the name without prefix for the placeholder
         const nameWithoutPrefix = getNameWithoutPrefix(symbol.name);
@@ -166,6 +169,9 @@ export class LLVMIRRenameProvider implements vscode.RenameProvider {
         // Resolve the symbol to find the actual definition and kind
         const resolved = resolveSymbol(parsed, symbol);
         const { definition, actualKind } = resolved;
+        if (definition?.implicit) {
+            throw new Error('Cannot rename an implicitly numbered value');
+        }
         validateNewName(actualKind, definition?.name || symbol.name, newName);
 
         // Collect all locations that need to be renamed

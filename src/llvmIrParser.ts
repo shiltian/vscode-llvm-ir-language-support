@@ -27,6 +27,8 @@ export interface SymbolDefinition {
     functionName?: string;
     // For functions, store the range of the entire function body
     functionRange?: vscode.Range;
+    // For unnamed parameters and entry blocks, which are numbered implicitly
+    implicit?: boolean;
 }
 
 /**
@@ -57,6 +59,8 @@ interface FunctionScope {
     name: string;
     startLine: number;
     endLine: number;
+    // The line with the brace that opens the body, or -1 if there is none yet
+    bodyStartLine: number;
 }
 
 /**
@@ -189,6 +193,7 @@ const CHAR_HASH = 35;
 const CHAR_DOLLAR = 36;
 const CHAR_PERCENT = 37;
 const CHAR_OPEN_PAREN = 40;
+const CHAR_CLOSE_PAREN = 41;
 const CHAR_STAR = 42;
 const CHAR_COMMA = 44;
 const CHAR_SEMICOLON = 59;
@@ -234,8 +239,12 @@ function firstNonWhitespace(line: string, start = 0): number {
     return -1;
 }
 
+function isDigit(char: number): boolean {
+    return char >= 48 && char <= 57;
+}
+
 function isNameChar(char: number): boolean {
-    return (char >= 48 && char <= 57) || (char >= 65 && char <= 90) || (char >= 97 && char <= 122) ||
+    return isDigit(char) || (char >= 65 && char <= 90) || (char >= 97 && char <= 122) ||
         char === 36 || char === 45 || char === 46 || char === 95;
 }
 
@@ -463,9 +472,9 @@ export function parseDocument(
     let currentFunction: string | null = null;
     let functionStartLine = -1;
     let braceDepth = 0;
-    let bodyStarted = false;
+    let bodyStartLine = -1;
     const closeFunction = (endLine: number) => {
-        functionScopes.push({ name: currentFunction as string, startLine: functionStartLine, endLine });
+        functionScopes.push({ name: currentFunction as string, startLine: functionStartLine, endLine, bodyStartLine });
         currentFunction = null;
     };
 
@@ -491,7 +500,7 @@ export function parseDocument(
             currentFunction = funcMatch[1];
             functionStartLine = lineNum;
             braceDepth = 0;
-            bodyStarted = false;
+            bodyStartLine = -1;
         } else if (currentFunction !== null && isModuleLevelLine(line, first)) {
             closeFunction(lineNum - 1);
         }
@@ -508,8 +517,10 @@ export function parseDocument(
         if (currentFunction !== null) {
             braceDepth += countBracesOutsideStringsAndComments(line);
             if (braceDepth > 0) {
-                bodyStarted = true;
-            } else if (bodyStarted) {
+                if (bodyStartLine < 0) {
+                    bodyStartLine = lineNum;
+                }
+            } else if (bodyStartLine >= 0) {
                 closeFunction(lineNum);
             }
         }
@@ -519,11 +530,9 @@ export function parseDocument(
     }
 
     const functionNameByLine = buildFunctionNameByLine(lines.length, functionScopes);
-    const scopeByName = new Map<string, FunctionScope>();
+    const scopeByStartLine = new Map<number, FunctionScope>();
     for (const scope of functionScopes) {
-        if (!scopeByName.has(scope.name)) {
-            scopeByName.set(scope.name, scope);
-        }
+        scopeByStartLine.set(scope.startLine, scope);
     }
 
     // Second pass: parse definitions and references with function scope awareness
@@ -544,7 +553,7 @@ export function parseDocument(
         }
 
         // Parse definitions
-        parseDefinitions(line, lineNum, first, definitions, currentFunction, scopeByName);
+        parseDefinitions(lines, lineNum, first, definitions, currentFunction, scopeByStartLine);
 
         // Parse references
         parseReferences(line, lineNum, referencesByKey, typeNames, typeOrLocalReferences, currentFunction);
@@ -565,13 +574,14 @@ export function parseDocument(
  * Parse definitions from a line
  */
 function parseDefinitions(
-    line: string,
+    lines: string[],
     lineNum: number,
     first: number,
     definitions: Map<string, SymbolDefinition>,
     currentFunction: string | null,
-    scopeByName: Map<string, FunctionScope>
+    scopeByStartLine: Map<number, FunctionScope>
 ): void {
+    const line = lines[lineNum];
     let match: RegExpExecArray | null;
 
     switch (line.charCodeAt(first)) {
@@ -616,7 +626,7 @@ function parseDefinitions(
 
         case CHAR_LOWER_D:
             if (line.startsWith('define', first) && (match = FUNCTION_DEFINITION_REGEX.exec(line))) {
-                parseFunctionDefinition(line, lineNum, match, definitions, scopeByName);
+                parseFunctionDefinition(lines, lineNum, match, definitions, scopeByStartLine.get(lineNum));
             } else if (line.startsWith('declare', first) && (match = FUNCTION_DECLARATION_REGEX.exec(line))) {
                 const def = addLineDefinition(definitions, SymbolKind.Function, match[1], line, lineNum, line.trim());
                 definitions.set(getSymbolKey(SymbolKind.GlobalValue, def.name), def);
@@ -676,18 +686,16 @@ function addLineDefinition(
 }
 
 function parseFunctionDefinition(
-    line: string,
+    lines: string[],
     lineNum: number,
     match: RegExpExecArray,
     definitions: Map<string, SymbolDefinition>,
-    scopeByName: Map<string, FunctionScope>
+    scope: FunctionScope | undefined
 ): void {
+    const line = lines[lineNum];
     const name = match[1];
     const startCol = line.indexOf(name);
-
-    // Find the function's end line
-    const funcScope = scopeByName.get(name);
-    const funcEndLine = funcScope ? funcScope.endLine : lineNum;
+    const funcEndLine = scope ? scope.endLine : lineNum;
 
     const def: SymbolDefinition = {
         name,
@@ -701,43 +709,146 @@ function parseFunctionDefinition(
     // Also add as GlobalValue for references
     definitions.set(getSymbolKey(SymbolKind.GlobalValue, name), def);
 
-    // Parse function parameters - they belong to this function's scope
-    // Use balanced parentheses matching to handle cases like addrspace(1)
-    const paramsStr = extractBalancedParentheses(line, match[0].length - 1);
-    if (paramsStr) {
-        parseParameters(paramsStr, lineNum, line, definitions, name);
+    // The header can continue on the lines up to the one that opens the body.
+    const lastHeaderLine = !scope ? lineNum : scope.bodyStartLine >= 0 ? scope.bodyStartLine : scope.endLine;
+    const nextNumber = parseParameters(lines, lineNum, match[0].length - 1, lastHeaderLine, definitions, name);
+    if (scope && nextNumber !== null) {
+        defineImplicitEntryBlock(lines, scope, nextNumber, definitions);
     }
 }
 
 /**
- * Parse function parameters as local definitions
+ * Define the parameters of a function as locals. Returns the number that the next
+ * unnamed value takes, or null if the parameter list is not closed.
  */
 function parseParameters(
-    paramsStr: string,
+    lines: string[],
     lineNum: number,
-    fullLine: string,
+    openParen: number,
+    lastLine: number,
     definitions: Map<string, SymbolDefinition>,
     functionName: string
-): void {
-    const paramsStart = fullLine.indexOf(paramsStr);
+): number | null {
+    const list = getParameterList(lines, lineNum, openParen, lastLine);
+    if (!list) {
+        return null;
+    }
 
-    for (const parameter of splitTopLevelParameters(paramsStr)) {
-        const match = getParameterNameMatch(parameter.text);
-        if (!match) {
+    let nextNumber = 0;
+    for (const parameter of splitTopLevelParameters(list.text.substring(openParen + 1, list.end))) {
+        const first = firstNonWhitespace(parameter.text);
+        if (first < 0 || parameter.text.startsWith('...', first)) {
             continue;
         }
 
-        const name = match[0];
-        const paramStart = paramsStart + parameter.start + match.index;
+        const offset = openParen + 1 + parameter.start;
+        const match = getParameterNameMatch(parameter.text, first);
+        let name: string;
+        let start: number;
+        let end: number;
+        if (match) {
+            name = match[0];
+            start = offset + match.index;
+            end = start + name.length;
+            if (isDigit(name.charCodeAt(1))) {
+                nextNumber = Number(name.substring(1)) + 1;
+            }
+        } else {
+            name = `%${nextNumber++}`;
+            start = offset + first;
+            end = offset + parameter.text.trimEnd().length;
+        }
+
+        let lineIndex = list.lineStarts.length - 1;
+        while (list.lineStarts[lineIndex] > start) {
+            lineIndex--;
+        }
+        const paramLine = lineNum + lineIndex;
+        const lineLength = lines[paramLine].length;
+        const lineStart = list.lineStarts[lineIndex];
         const def: SymbolDefinition = {
             name,
             kind: SymbolKind.LocalValue,
-            range: new vscode.Range(lineNum, 0, lineNum, fullLine.length),
-            selectionRange: new vscode.Range(lineNum, paramStart, lineNum, paramStart + name.length),
+            range: new vscode.Range(paramLine, 0, paramLine, lineLength),
+            selectionRange: new vscode.Range(
+                paramLine, start - lineStart, paramLine, Math.min(end - lineStart, lineLength)
+            ),
             detail: `parameter ${name}`,
-            functionName: functionName,
+            functionName,
         };
+        if (!match) {
+            def.implicit = true;
+        }
         definitions.set(getSymbolKey(SymbolKind.LocalValue, name, functionName), def);
+    }
+    return nextNumber;
+}
+
+/**
+ * The code of the lines from `lineNum` to the one where the parameter list that opens
+ * at `openParen` closes, joined by line breaks, and where it closes.
+ */
+function getParameterList(
+    lines: string[],
+    lineNum: number,
+    openParen: number,
+    lastLine: number
+): { text: string; end: number; lineStarts: number[] } | null {
+    let text = '';
+    const lineStarts: number[] = [];
+    let depth = 0;
+    for (let i = lineNum; i <= lastLine; i++) {
+        if (i > lineNum) {
+            text += '\n';
+        }
+        lineStarts.push(text.length);
+        const code = getReferenceCode(lines[i]);
+        for (let j = i === lineNum ? openParen : 0; j < code.length; j++) {
+            const char = code.charCodeAt(j);
+            if (char === CHAR_OPEN_PAREN) {
+                depth++;
+            } else if (char === CHAR_CLOSE_PAREN && --depth === 0) {
+                return { text: text + code, end: text.length + j, lineStarts };
+            }
+        }
+        text += code;
+    }
+    return null;
+}
+
+/**
+ * Define the entry block of a function body that does not start with a label. It is
+ * numbered like an unnamed value, after the parameters.
+ */
+function defineImplicitEntryBlock(
+    lines: string[],
+    scope: FunctionScope,
+    number: number,
+    definitions: Map<string, SymbolDefinition>
+): void {
+    for (let lineNum = scope.bodyStartLine; lineNum >= 0 && lineNum <= scope.endLine; lineNum++) {
+        const line = lines[lineNum];
+        const code = getReferenceCode(line);
+        const from = lineNum === scope.bodyStartLine ? code.lastIndexOf('{') + 1 : 0;
+        const first = firstNonWhitespace(code, from);
+        if (first < 0) {
+            continue;
+        }
+        if (code.charCodeAt(first) === CHAR_CLOSE_BRACE || LABEL_PREFIX_REGEX.test(line.substring(from))) {
+            return;
+        }
+
+        const name = String(number);
+        definitions.set(getSymbolKey(SymbolKind.Label, name, scope.name), {
+            name,
+            kind: SymbolKind.Label,
+            range: new vscode.Range(lineNum, 0, lineNum, line.length),
+            selectionRange: new vscode.Range(lineNum, first, lineNum, first),
+            detail: `entry block %${name}`,
+            functionName: scope.name,
+            implicit: true,
+        });
+        return;
     }
 }
 
@@ -796,7 +907,7 @@ function splitTopLevelParameters(paramsStr: string): { text: string; start: numb
     return parameters;
 }
 
-function getParameterNameMatch(parameter: string): RegExpExecArray | null {
+function getParameterNameMatch(parameter: string, first: number): RegExpExecArray | null {
     const regex = PARAMETER_NAME_REGEX;
     regex.lastIndex = 0;
     let match: RegExpExecArray | null;
@@ -806,12 +917,13 @@ function getParameterNameMatch(parameter: string): RegExpExecArray | null {
         lastMatch = match;
     }
 
-    if (!lastMatch) {
+    // A parameter is a type, then attributes, then an optional name, so a name is the
+    // last token but never the first.
+    if (!lastMatch || lastMatch.index === first ||
+        firstNonWhitespace(parameter, lastMatch.index + lastMatch[0].length) >= 0) {
         return null;
     }
-
-    const afterName = parameter.substring(lastMatch.index + lastMatch[0].length).trim();
-    return /^[*)\]}>]/.test(afterName) ? null : lastMatch;
+    return lastMatch;
 }
 
 /**
@@ -1226,36 +1338,6 @@ function matchAtPosition(
         }
     }
     return null;
-}
-
-/**
- * Extract content between balanced parentheses starting at a given position.
- * Handles nested parentheses like in "ptr addrspace(1) %name".
- * @param line The line to parse
- * @param startPos The position of the opening '('
- * @returns The content between the balanced parentheses, or null if not found
- */
-function extractBalancedParentheses(line: string, startPos: number): string | null {
-    if (line[startPos] !== '(') {
-        return null;
-    }
-
-    let depth = 0;
-    let start = startPos + 1; // Skip the opening '('
-
-    for (let i = startPos; i < line.length; i++) {
-        const char = line[i];
-        if (char === '(') {
-            depth++;
-        } else if (char === ')') {
-            depth--;
-            if (depth === 0) {
-                return line.substring(start, i);
-            }
-        }
-    }
-
-    return null; // No matching closing parenthesis found
 }
 
 /**

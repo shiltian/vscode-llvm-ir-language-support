@@ -306,6 +306,53 @@ declare void @use(%0, ptr)`);
         }
     });
 
+    it('should define unnamed and multi-line parameters and unnamed entry blocks', () => {
+        const doc = createMockDocument(`%struct.T = type { i32 }
+define i32 @unnamed(%struct.T, i32) {
+  %3 = add i32 %1, 1
+  br label %4
+4:
+  %5 = phi i32 [ %3, %2 ]
+  ret i32 %5
+}
+define void @multi(i32 %a,
+                   ptr byval(%struct.T) %p,
+                   i32) {
+entry:
+  %s = add i32 %a, %0
+  store i32 %s, ptr %p
+  ret void
+}
+define i32 @named(i1 %c) {
+  br i1 %c, label %1, label %2
+1:
+  br label %2
+2:
+  %r = phi i32 [ 0, %0 ], [ 1, %1 ]
+  ret i32 %r
+}`);
+
+        assert.strictEqual(definitionText(doc, 1, 21), '0:0:%struct.T', 'An unnamed parameter is not named after its type');
+        assert.deepStrictEqual(referenceTexts(doc, 2, 16), ['1:31:i32', '2:15:%1'], 'Unnamed parameters are numbered');
+        assert.deepStrictEqual(referenceTexts(doc, 5, 22), ['2:2:', '5:21:%2'], 'The entry block follows the parameters');
+
+        assert.deepStrictEqual(referenceTexts(doc, 12, 16), ['12:15:%a', '8:23:%a']);
+        assert.deepStrictEqual(referenceTexts(doc, 13, 21), ['13:20:%p', '9:40:%p'], 'A parameter on a later header line');
+        assert.deepStrictEqual(referenceTexts(doc, 12, 20), ['10:19:i32', '12:19:%0']);
+        assert.strictEqual(definitionText(doc, 9, 30), '0:0:%struct.T');
+
+        assert.deepStrictEqual(referenceTexts(doc, 21, 21), ['17:2:', '21:20:%0'], 'An unnamed entry block after named parameters');
+        assert.strictEqual(definitionText(doc, 21, 32), '18:0:1');
+
+        const rename = new LLVMIRRenameProvider();
+        for (const [line, character] of [[21, 21], [12, 20]]) {
+            assert.throws(
+                () => rename.prepareRename(doc, new vscodeMock.Position(line, character), activeToken),
+                /implicitly numbered/
+            );
+        }
+    });
+
     it('should only highlight numbered metadata uses', () => {
         const doc = createMockDocument(`define void @test(ptr %p) !custom !5 {
   %v = load i32, ptr %p, align 4, !my.kind !6
