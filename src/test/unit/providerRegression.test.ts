@@ -6,6 +6,7 @@ import * as assert from 'assert';
 
 import { LLVMIRDocumentHighlightProvider } from '../../providers/documentHighlightProvider';
 import { LLVMIRDocumentSymbolProvider } from '../../providers/documentSymbolProvider';
+import { LLVMIRReferenceProvider } from '../../providers/referenceProvider';
 import { LLVMIRRenameProvider } from '../../providers/renameProvider';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -39,21 +40,35 @@ function createMockDocument(content: string): any {
 const activeToken = { isCancellationRequested: false } as any;
 
 /**
- * Highlights at a position as sorted `line:character:text` strings, or null.
+ * Ranges as sorted `line:character:text` strings, or null.
  */
+function rangeTexts(doc: any, items: { range: any }[] | null | undefined): string[] | null {
+    if (!items) {
+        return null;
+    }
+    return items.map(({ range }) => {
+        const text = doc.lineAt(range.start.line).text.substring(range.start.character, range.end.character);
+        return `${range.start.line}:${range.start.character}:${text}`;
+    }).sort();
+}
+
 function highlightTexts(doc: any, line: number, character: number): string[] | null {
     const highlights = new LLVMIRDocumentHighlightProvider().provideDocumentHighlights(
         doc,
         new vscodeMock.Position(line, character),
         activeToken
     ) as any[] | null;
-    if (!highlights) {
-        return null;
-    }
-    return highlights.map(({ range }) => {
-        const text = doc.lineAt(range.start.line).text.substring(range.start.character, range.end.character);
-        return `${range.start.line}:${range.start.character}:${text}`;
-    }).sort();
+    return rangeTexts(doc, highlights);
+}
+
+function referenceTexts(doc: any, line: number, character: number, includeDeclaration = true): string[] | null {
+    const locations = new LLVMIRReferenceProvider().provideReferences(
+        doc,
+        new vscodeMock.Position(line, character),
+        { includeDeclaration },
+        activeToken
+    ) as any[] | null;
+    return rangeTexts(doc, locations);
 }
 
 describe('LLVM IR Provider Regressions', () => {
@@ -139,6 +154,26 @@ exit:
         const fileEdits = (edits as any).get(doc.uri);
         assert.ok(fileEdits.length >= 2, 'Label rename should edit definition and branch reference');
         assert.ok(fileEdits.every((edit: any) => edit.newText === 'done'));
+    });
+
+    it('should report each label use once', () => {
+        const doc = createMockDocument(`define i32 @test(i1 %c) {
+entry:
+  br i1 %c, label %exit, label %loop
+loop:
+  br label %exit
+exit:
+  %p = phi i32 [ 0, %entry ], [ 1, %loop ]
+  ret i32 %p
+}`);
+        const exit = ['2:18:%exit', '4:11:%exit', '5:0:exit'];
+        const loop = ['2:31:%loop', '3:0:loop', '6:35:%loop'];
+
+        assert.deepStrictEqual(highlightTexts(doc, 5, 1), exit, 'Highlights from the label definition');
+        assert.deepStrictEqual(highlightTexts(doc, 2, 20), exit, 'Highlights from a label use');
+        assert.deepStrictEqual(referenceTexts(doc, 3, 1), loop, 'References from the label definition');
+        assert.deepStrictEqual(referenceTexts(doc, 6, 36), loop, 'References from a phi incoming block');
+        assert.deepStrictEqual(referenceTexts(doc, 1, 1, false), ['6:20:%entry']);
     });
 
     it('should only highlight numbered metadata uses', () => {

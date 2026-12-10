@@ -111,7 +111,6 @@ const COMDAT_DEFINITION_REGEX = new RegExp(`^\\s*(${COMDAT_NAME_PATTERN})\\s*=\\
 const GLOBAL_TOKEN_REGEX = new RegExp(GLOBAL_NAME_PATTERN, 'g');
 const LOCAL_TOKEN_REGEX = new RegExp(LOCAL_NAME_PATTERN, 'g');
 const PARAMETER_NAME_REGEX = new RegExp(LOCAL_NAME_PATTERN, 'g');
-const LABEL_REFERENCE_REGEX = new RegExp(`\\blabel\\s+%(${LABEL_NAME_PATTERN})`, 'g');
 const METADATA_TOKEN_REGEX = new RegExp(`${METADATA_NAME_PATTERN}(?![a-zA-Z0-9_.])`, 'g');
 const NUMBERED_METADATA_TOKEN_REGEX = /![0-9]+(?![a-zA-Z0-9_.])/g;
 const ATTRIBUTE_GROUP_TOKEN_REGEX = new RegExp(ATTRIBUTE_GROUP_PATTERN, 'g');
@@ -682,8 +681,8 @@ function parseReferences(
         }
     }
 
+    // Local references: %name, %"name", %0. Labels are referenced the same way.
     if (codePart.indexOf('%') >= 0) {
-        // Local references: %name, %"name", %0
         const localRefRegex = LOCAL_TOKEN_REGEX;
         localRefRegex.lastIndex = 0;
         while ((match = localRefRegex.exec(codePart)) !== null) {
@@ -694,23 +693,6 @@ function parseReferences(
                 range: new vscode.Range(lineNum, match.index, lineNum, match.index + fullName.length),
                 functionName: currentFunction || undefined,
             });
-        }
-
-        // Label references in branch instructions: label %labelname or br ... label %name
-        if (codePart.indexOf('label') >= 0) {
-            const labelRefRegex = LABEL_REFERENCE_REGEX;
-            labelRefRegex.lastIndex = 0;
-            while ((match = labelRefRegex.exec(codePart)) !== null) {
-                const labelName = match[1];
-                const fullMatch = match[0];
-                const nameStart = match.index + fullMatch.lastIndexOf('%') + 1;
-                addReference(referencesByKey, {
-                    name: labelName,
-                    kind: SymbolKind.Label,
-                    range: new vscode.Range(lineNum, nameStart, lineNum, nameStart + labelName.length),
-                    functionName: currentFunction || undefined,
-                });
-            }
         }
     }
 
@@ -971,11 +953,7 @@ export function getReferencesForSymbol(
     }
 
     if (resolved.actualKind === SymbolKind.Label && symbol.functionName) {
-        if (symbol.kind === SymbolKind.Label) {
-            return indexed(getSymbolKey(SymbolKind.Label, resolved.actualName, symbol.functionName))
-                .concat(indexed(getSymbolKey(SymbolKind.LocalValue, `%${resolved.actualName}`, symbol.functionName)));
-        }
-        return indexed(getSymbolKey(symbol.kind, symbol.name, symbol.functionName));
+        return indexed(getSymbolKey(SymbolKind.LocalValue, `%${resolved.actualName}`, symbol.functionName));
     }
 
     return indexed(getSymbolKey(symbol.kind, symbol.name));
