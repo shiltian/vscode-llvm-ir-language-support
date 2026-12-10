@@ -38,6 +38,24 @@ function createMockDocument(content: string): any {
 
 const activeToken = { isCancellationRequested: false } as any;
 
+/**
+ * Highlights at a position as sorted `line:character:text` strings, or null.
+ */
+function highlightTexts(doc: any, line: number, character: number): string[] | null {
+    const highlights = new LLVMIRDocumentHighlightProvider().provideDocumentHighlights(
+        doc,
+        new vscodeMock.Position(line, character),
+        activeToken
+    ) as any[] | null;
+    if (!highlights) {
+        return null;
+    }
+    return highlights.map(({ range }) => {
+        const text = doc.lineAt(range.start.line).text.substring(range.start.character, range.end.character);
+        return `${range.start.line}:${range.start.character}:${text}`;
+    }).sort();
+}
+
 describe('LLVM IR Provider Regressions', () => {
     it('should show functions once and keep globals in document symbols', () => {
         const content = `@global = global i32 0
@@ -121,6 +139,22 @@ exit:
         const fileEdits = (edits as any).get(doc.uri);
         assert.ok(fileEdits.length >= 2, 'Label rename should edit definition and branch reference');
         assert.ok(fileEdits.every((edit: any) => edit.newText === 'done'));
+    });
+
+    it('should only highlight numbered metadata uses', () => {
+        const doc = createMockDocument(`define void @test(ptr %p) !custom !5 {
+  %v = load i32, ptr %p, align 4, !my.kind !6
+  ret void
+}
+!llvm.module.flags = !{!0}
+!0 = !{i32 1, !"wchar_size", i32 4}
+!5 = distinct !{!0}
+!6 = !{!0}`);
+
+        assert.deepStrictEqual(highlightTexts(doc, 4, 24), ['4:23:!0', '5:0:!0', '6:16:!0', '7:7:!0']);
+        assert.deepStrictEqual(highlightTexts(doc, 4, 1), ['4:0:!llvm.module.flags']);
+        assert.strictEqual(highlightTexts(doc, 0, 27), null, 'An attachment kind is not a symbol');
+        assert.strictEqual(highlightTexts(doc, 1, 35), null, 'An attachment kind is not a symbol');
     });
 
     it('should highlight symbols with hundreds of thousands of references', () => {

@@ -113,6 +113,7 @@ const LOCAL_TOKEN_REGEX = new RegExp(LOCAL_NAME_PATTERN, 'g');
 const PARAMETER_NAME_REGEX = new RegExp(LOCAL_NAME_PATTERN, 'g');
 const LABEL_REFERENCE_REGEX = new RegExp(`\\blabel\\s+%(${LABEL_NAME_PATTERN})`, 'g');
 const METADATA_TOKEN_REGEX = new RegExp(`${METADATA_NAME_PATTERN}(?![a-zA-Z0-9_.])`, 'g');
+const NUMBERED_METADATA_TOKEN_REGEX = /![0-9]+(?![a-zA-Z0-9_.])/g;
 const ATTRIBUTE_GROUP_TOKEN_REGEX = new RegExp(ATTRIBUTE_GROUP_PATTERN, 'g');
 const COMDAT_TOKEN_REGEX = new RegExp(COMDAT_NAME_PATTERN, 'g');
 const COMDAT_REFERENCE_REGEX = new RegExp(`comdat\\s*\\((${COMDAT_NAME_PATTERN})\\)`, 'g');
@@ -713,9 +714,10 @@ function parseReferences(
         }
     }
 
-    // Metadata references: !name, !0
+    // Metadata references: !0. Named metadata cannot be referenced, so any other
+    // !name is an attachment kind such as !dbg or a node keyword such as !DILocation.
     if (codePart.indexOf('!') >= 0) {
-        const metadataRefRegex = METADATA_TOKEN_REGEX;
+        const metadataRefRegex = NUMBERED_METADATA_TOKEN_REGEX;
         metadataRefRegex.lastIndex = 0;
         while ((match = metadataRefRegex.exec(codePart)) !== null) {
             // Skip if it's a definition (has = after it)

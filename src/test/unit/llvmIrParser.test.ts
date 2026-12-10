@@ -480,22 +480,31 @@ entry:
                 assert.ok(metaRefs.length > 0, 'Reference to !5 should be found');
             });
 
-            it('should parse dotted metadata references', () => {
-                const content = `!llvm.module.flags = !{!0}
+            it('should only index numbered metadata as references', () => {
+                const content = `define void @test(ptr %p) !custom !5 {
+  %v = load i32, ptr %p, align 4, !my.kind !6
+  ret void
+}
+!llvm.module.flags = !{!0}
 !llvm.ident = !{!1}
-!named = !{!llvm.ident}
 !0 = !{i32 1, !"wchar_size", i32 4}
-!1 = !{!"clang"}`;
+!1 = !{!"clang"}
+!5 = distinct !{!0}
+!6 = !{!0, !1}`;
                 const doc = createMockDocument(content);
                 const parsed = parseDocument(doc);
 
-                const moduleFlagsRefs = referencesTo(parsed, SymbolKind.Metadata, '!llvm.module.flags');
-                assert.strictEqual(moduleFlagsRefs.length, 0, 'Dotted metadata definition should not be a reference');
+                assert.strictEqual(referencesTo(parsed, SymbolKind.Metadata, '!0').length, 3);
+                assert.strictEqual(referencesTo(parsed, SymbolKind.Metadata, '!1').length, 2);
+                for (const name of ['!llvm.module.flags', '!llvm.ident', '!custom', '!my.kind']) {
+                    assert.strictEqual(
+                        referencesTo(parsed, SymbolKind.Metadata, name).length,
+                        0,
+                        `${name} cannot be referenced`
+                    );
+                }
 
-                const identRefs = referencesTo(parsed, SymbolKind.Metadata, '!llvm.ident');
-                assert.strictEqual(identRefs.length, 1, 'Dotted metadata reference should be found');
-
-                const symbol = getSymbolAtPosition(doc, new vscodeMock.Position(0, 3));
+                const symbol = getSymbolAtPosition(doc, new vscodeMock.Position(4, 3));
                 assert.ok(symbol, 'Dotted metadata symbol should be found');
                 assert.strictEqual(symbol.name, '!llvm.module.flags');
             });

@@ -20,7 +20,7 @@ Syntax highlighting and language support for LLVM IR files (`.ll`).
 | Functions | `@` | `@main` |
 | Labels | — | `entry:` |
 | Named types | `%` | `%struct.Point` |
-| Metadata | `!` | `!dbg`, `!0` |
+| Metadata | `!` | `!0`, `!llvm.module.flags` |
 | Attribute groups | `#` | `#0` |
 
 ## Installation
