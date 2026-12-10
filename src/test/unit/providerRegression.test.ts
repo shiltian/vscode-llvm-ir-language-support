@@ -83,7 +83,94 @@ function referenceTexts(doc: any, line: number, character: number, includeDeclar
     return rangeTexts(doc, locations);
 }
 
+const EVERY_KIND = `%T = type { i32 }
+$c = comdat any
+@g = global %T zeroinitializer, comdat($c)
+@a = alias %T, ptr @g
+@"q r" = global i32 0
+define i32 @f(i32 %x) #0 !dbg !0 {
+entry:
+  %y = add i32 %x, 1
+  br label %exit
+exit:
+  %p = getelementptr %T, ptr @g, i32 0, i32 0
+  %v = load i32, ptr @"q r"
+  call void @d(ptr @a)
+  ret i32 %y
+}
+declare void @d(ptr)
+attributes #0 = { nounwind }
+!named = !{!0}
+!0 = !{}`;
+
 describe('LLVM IR Provider Regressions', () => {
+    it('should find the definition of every kind of symbol', () => {
+        const doc = createMockDocument(EVERY_KIND);
+
+        for (const [line, character, definition] of [
+            [10, 22, '0:0:%T'], [3, 12, '0:0:%T'], [2, 40, '1:0:$c'], [3, 20, '2:0:@g'], [12, 20, '3:0:@a'],
+            [11, 23, '4:0:@"q r"'], [12, 13, '15:13:@d'], [5, 12, '5:11:@f'], [7, 16, '5:18:%x'], [13, 11, '7:2:%y'],
+            [8, 12, '9:0:exit'], [9, 1, '9:0:exit'], [5, 23, '16:11:#0'], [5, 31, '18:0:!0'], [17, 12, '18:0:!0'],
+            [17, 1, '17:0:!named'], [5, 26, null], [12, 3, null],
+        ] as const) {
+            assert.strictEqual(definitionText(doc, line, character), definition, `Definition at ${line}:${character}`);
+        }
+    });
+
+    it('should describe every kind of symbol in hovers', () => {
+        const doc = createMockDocument(EVERY_KIND);
+        const hover = (line: number, character: number) => {
+            const result = new LLVMIRHoverProvider().provideHover(
+                doc,
+                new vscodeMock.Position(line, character),
+                activeToken
+            ) as any;
+            if (!result) {
+                return null;
+            }
+            const parts = /^\*\*(.*)\*\*\n\n\n```llvm-ir\n([^]*)\n```\n\n\n(.*)$/.exec(result.contents.value);
+            return [...parts!.slice(1), rangeTexts(doc, [result])![0]];
+        };
+
+        for (const [line, character, kind, code, location, symbol] of [
+            [13, 11, 'Local Value', '%y = add i32 %x, 1', '*Defined at line 8* in `@f`', '13:10:%y'],
+            [7, 16, 'Local Value', 'parameter %x', '*Defined at line 6* in `@f`', '7:15:%x'],
+            [8, 12, 'Label', 'label exit', '*Defined at line 10* in `@f`', '8:11:%exit'],
+            [5, 12, 'Function', 'define i32 @f(i32 %x) #0 !dbg !0 {', '*Defined at line 6*', '5:11:@f'],
+            [12, 13, 'Function', 'declare void @d(ptr)', '*Defined at line 16*', '12:12:@d'],
+            [3, 20, 'Global Variable', '@g = global %T zeroinitializer, comdat($c)', '*Defined at line 3*', '3:19:@g'],
+            [12, 20, 'Global Variable', 'alias: @a = alias %T, ptr @g', '*Defined at line 4*', '12:19:@a'],
+            [10, 22, 'Type Definition', '%T = type { i32 }', '*Defined at line 1*', '10:21:%T'],
+            [2, 40, 'Comdat', '$c = comdat any', '*Defined at line 2*', '2:39:$c'],
+            [5, 23, 'Attribute Group', 'attributes #0 = { nounwind }', '*Defined at line 17*', '5:22:#0'],
+            [5, 31, 'Metadata', '!0 = !{}', '*Defined at line 19*', '5:30:!0'],
+            [17, 1, 'Metadata', '!named = !{!0}', '*Defined at line 18*', '17:0:!named'],
+        ] as const) {
+            assert.deepStrictEqual(hover(line, character), [kind, code, location, symbol], `Hover at ${line}:${character}`);
+        }
+        assert.strictEqual(hover(5, 26), null, 'An attachment kind has no definition');
+        assert.strictEqual(hover(12, 3), null, 'A keyword is not a symbol');
+    });
+
+    it('should offer the name without its prefix or quotes for renaming', () => {
+        const doc = createMockDocument(EVERY_KIND);
+        const rename = new LLVMIRRenameProvider();
+        const prepare = (line: number, character: number) => {
+            const result = rename.prepareRename(doc, new vscodeMock.Position(line, character), activeToken) as any;
+            return [rangeTexts(doc, [result])![0], result.placeholder];
+        };
+
+        for (const [line, character, range, placeholder] of [
+            [13, 11, '13:11:y', 'y'], [9, 1, '9:0:exit', 'exit'], [8, 12, '8:12:exit', 'exit'],
+            [11, 23, '11:23:q r', 'q r'], [5, 12, '5:12:f', 'f'], [10, 22, '10:22:T', 'T'], [5, 23, '5:23:0', '0'],
+            [5, 31, '5:31:0', '0'], [17, 1, '17:1:named', 'named'], [2, 40, '2:40:c', 'c'],
+        ] as const) {
+            assert.deepStrictEqual(prepare(line, character), [range, placeholder], `Rename at ${line}:${character}`);
+        }
+        assert.throws(() => prepare(5, 26), /Cannot find symbol definition/);
+        assert.throws(() => prepare(12, 3), /Cannot rename this element/);
+    });
+
     it('should show functions once and keep globals in document symbols', () => {
         const content = `@global = global i32 0
 define void @main() {
