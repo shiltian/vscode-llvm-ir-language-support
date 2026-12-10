@@ -489,6 +489,47 @@ attributes #1 = { noinline }
         assert.ok(rename(6, 21, 'a'), 'Renaming to the same name');
     });
 
+    it('should keep numbering valid when renaming', () => {
+        const doc = createMockDocument(`%T = type { i32 }
+%0 = type { i64 }
+@g = global i32 0
+define i32 @numbered(i32 %0) #0 {
+  %2 = add i32 %0, 1
+  br label %3
+3:
+  %r = phi i32 [ %2, %1 ]
+  ret i32 %r
+}
+attributes #0 = { nounwind }
+!0 = !{}
+!named = !{!0}
+define i32 @unused(i32 %0, i32) {
+  ret i32 %0
+}`);
+        const rename = (line: number, character: number, newName: string) =>
+            new LLVMIRRenameProvider().provideRenameEdits(doc, new vscodeMock.Position(line, character), newName, activeToken);
+
+        for (const [line, character, newName, error] of [
+            [4, 3, '7', /renamed to a number/],
+            [7, 3, '5', /renamed to a number/],
+            [6, 0, '9', /renamed to a number/],
+            [2, 1, '1', /renamed to a number/],
+            [3, 13, '4', /renamed to a number/],
+            [11, 1, 'foo', /another number/],
+            [12, 1, '3', /another name/],
+            [3, 27, 'x', /renumber the unnamed value %1, which is used/],
+        ] as const) {
+            assert.throws(() => rename(line, character, newName), error, `Renaming ${line}:${character} to ${newName}`);
+        }
+
+        for (const [line, character, newName] of [
+            [4, 3, 'sum'], [6, 0, 'exit'], [11, 1, '7'], [12, 1, 'other'], [0, 1, '5'], [1, 1, 'T2'], [10, 12, '5'],
+            [14, 11, 'x'],
+        ] as const) {
+            assert.ok(rename(line, character, newName), `Renaming ${line}:${character} to ${newName}`);
+        }
+    });
+
     it('should only highlight numbered metadata uses', () => {
         const doc = createMockDocument(`define void @test(ptr %p) !custom !5 {
   %v = load i32, ptr %p, align 4, !my.kind !6

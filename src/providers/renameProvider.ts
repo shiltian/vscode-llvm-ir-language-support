@@ -163,14 +163,22 @@ function validateNewName(kind: SymbolKind, oldName: string, newName: string): vo
         return;
     }
 
+    const isNumber = /^[0-9]+$/.test(newName);
     switch (kind) {
         case SymbolKind.Metadata:
             if (!/^(?:[-a-zA-Z$._\\][-a-zA-Z$._0-9\\]*|[0-9]+)$/.test(newName)) {
                 throw new Error('Invalid metadata name');
             }
+            // Numbered metadata are nodes, while named metadata are lists of nodes that
+            // nothing can refer to.
+            if (isNumber !== /^![0-9]/.test(oldName)) {
+                throw new Error(isNumber
+                    ? 'Named metadata can only be renamed to another name'
+                    : 'Numbered metadata can only be renamed to another number');
+            }
             return;
         case SymbolKind.AttributeGroup:
-            if (!/^[0-9]+$/.test(newName)) {
+            if (!isNumber) {
                 throw new Error('Attribute group names must be numeric');
             }
             return;
@@ -178,6 +186,42 @@ function validateNewName(kind: SymbolKind, oldName: string, newName: string): vo
             if (!/^(?:[-a-zA-Z$._][-a-zA-Z$._0-9]*|[0-9]+)$/.test(newName)) {
                 throw new Error('Invalid LLVM IR name');
             }
+            // Numbered values must come in increasing order and comdats cannot be
+            // numbered. Types can take any number.
+            if (isNumber && kind !== SymbolKind.NamedType) {
+                throw new Error('Only types, metadata and attribute groups can be renamed to a number');
+            }
+    }
+}
+
+/**
+ * A local or label that loses its number passes it on to the unnamed values after it,
+ * whose uses would then refer to something else.
+ */
+function validateNumberingIsKept(
+    parsed: ParsedDocument,
+    kind: SymbolKind,
+    oldName: string,
+    functionName: string | undefined
+): void {
+    if ((kind !== SymbolKind.LocalValue && kind !== SymbolKind.Label) || !functionName) {
+        return;
+    }
+    const number = kind === SymbolKind.LocalValue ? oldName.substring(1) : oldName;
+    if (!/^[0-9]+$/.test(number)) {
+        return;
+    }
+
+    for (let next = Number(number) + 1; ; next++) {
+        const name = String(next);
+        const following = parsed.definitions.get(getSymbolKey(SymbolKind.LocalValue, `%${name}`, functionName)) ??
+            parsed.definitions.get(getSymbolKey(SymbolKind.Label, name, functionName));
+        if (!following?.implicit) {
+            return;
+        }
+        if (parsed.referencesByKey.get(getSymbolKey(SymbolKind.LocalValue, `%${name}`, functionName))?.length) {
+            throw new Error(`Renaming this value would renumber the unnamed value %${name}, which is used`);
+        }
     }
 }
 
@@ -244,8 +288,10 @@ export class LLVMIRRenameProvider implements vscode.RenameProvider {
         if (definition?.implicit) {
             throw new Error('Cannot rename an implicitly numbered value');
         }
+        const functionName = definition?.functionName ?? symbol.functionName;
         validateNewName(actualKind, definition?.name || symbol.name, newName);
-        validateNameIsFree(parsed, actualKind, newName, definition, definition?.functionName ?? symbol.functionName);
+        validateNameIsFree(parsed, actualKind, newName, definition, functionName);
+        validateNumberingIsKept(parsed, actualKind, definition?.name || symbol.name, functionName);
 
         // Collect all locations that need to be renamed
         const locationsToRename: { range: vscode.Range; fullName: string }[] = [];
