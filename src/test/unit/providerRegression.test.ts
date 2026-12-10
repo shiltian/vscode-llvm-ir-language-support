@@ -234,6 +234,38 @@ entry:
         assert.deepStrictEqual(referenceTexts(doc, 11, 16), ['11:15:%a', '9:23:%a'], 'Locals of a function being typed');
     });
 
+    it('should treat blockaddress labels as labels of the named function', () => {
+        const doc = createMockDocument(`@table = constant [2 x ptr] [ptr blockaddress(@f, %a), ptr blockaddress(@f, %b)]
+define void @f(i1 %c) {
+entry:
+  br i1 %c, label %a, label %b
+a:
+  ret void
+b:
+  indirectbr ptr blockaddress(@f, %a), [label %a]
+}
+define void @g() {
+entry:
+  br label %b
+b:
+  call void @use(ptr blockaddress(@f, %b))
+  br label %b
+}
+declare void @use(ptr)`);
+        const labelA = ['0:50:%a', '3:18:%a', '4:0:a', '7:34:%a', '7:46:%a'];
+        const labelB = ['0:76:%b', '13:38:%b', '3:28:%b', '6:0:b'];
+
+        assert.deepStrictEqual(referenceTexts(doc, 4, 0), labelA);
+        assert.deepStrictEqual(referenceTexts(doc, 0, 51), labelA);
+        assert.deepStrictEqual(referenceTexts(doc, 6, 0), labelB);
+        assert.deepStrictEqual(referenceTexts(doc, 13, 39), labelB);
+        assert.strictEqual(definitionText(doc, 0, 77), '6:0:b');
+        assert.deepStrictEqual(referenceTexts(doc, 12, 0), ['11:11:%b', '12:0:b', '14:11:%b'], 'A label of the same name in @g');
+
+        const edits = new LLVMIRRenameProvider().provideRenameEdits(doc, new vscodeMock.Position(6, 0), 'done', activeToken);
+        assert.deepStrictEqual(rangeTexts(doc, (edits as any).get(doc.uri)), ['0:77:b', '13:39:b', '3:29:b', '6:0:b']);
+    });
+
     it('should only highlight numbered metadata uses', () => {
         const doc = createMockDocument(`define void @test(ptr %p) !custom !5 {
   %v = load i32, ptr %p, align 4, !my.kind !6

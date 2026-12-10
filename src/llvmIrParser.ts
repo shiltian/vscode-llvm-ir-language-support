@@ -118,6 +118,10 @@ const NUMBERED_METADATA_TOKEN_REGEX = /![0-9]+(?![a-zA-Z0-9_.])/g;
 const ATTRIBUTE_GROUP_TOKEN_REGEX = new RegExp(ATTRIBUTE_GROUP_PATTERN, 'g');
 const COMDAT_TOKEN_REGEX = new RegExp(COMDAT_NAME_PATTERN, 'g');
 const COMDAT_REFERENCE_REGEX = new RegExp(`comdat\\s*\\((${COMDAT_NAME_PATTERN})\\)`, 'g');
+const BLOCKADDRESS_REGEX = new RegExp(
+    `\\bblockaddress\\s*\\(\\s*(${GLOBAL_NAME_PATTERN})\\s*,\\s*(${LOCAL_NAME_PATTERN})`,
+    'g'
+);
 
 /**
  * Get the symbol key for lookups (combines kind, name, and optionally function scope)
@@ -723,9 +727,13 @@ function parseReferences(
 
     // Local references: %name, %"name", %0. Labels are referenced the same way.
     if (codePart.indexOf('%') >= 0) {
+        const blockAddressLabels = indexBlockAddressLabels(codePart, lineNum, referencesByKey);
         const localRefRegex = LOCAL_TOKEN_REGEX;
         localRefRegex.lastIndex = 0;
         while ((match = localRefRegex.exec(codePart)) !== null) {
+            if (blockAddressLabels?.has(match.index)) {
+                continue;
+            }
             const fullName = match[0];
             addReference(referencesByKey, {
                 name: fullName,
@@ -786,6 +794,52 @@ function parseReferences(
 }
 
 /**
+ * Index the labels named by blockaddress(@function, %label), which belong to
+ * @function wherever they appear. Returns where each label token starts.
+ */
+function indexBlockAddressLabels(
+    code: string,
+    lineNum: number,
+    referencesByKey: Map<string, SymbolReference[]>
+): Set<number> | null {
+    if (code.indexOf('blockaddress') < 0) {
+        return null;
+    }
+
+    const starts = new Set<number>();
+    const regex = BLOCKADDRESS_REGEX;
+    regex.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(code)) !== null) {
+        const name = match[2];
+        const start = match.index + match[0].length - name.length;
+        starts.add(start);
+        addReference(referencesByKey, {
+            name,
+            kind: SymbolKind.LocalValue,
+            range: new vscode.Range(lineNum, start, lineNum, start + name.length),
+            functionName: match[1],
+        });
+    }
+    return starts;
+}
+
+/**
+ * The function named by the blockaddress whose label token starts at `start`.
+ */
+function getBlockAddressFunction(code: string, start: number): string | undefined {
+    const keyword = code.lastIndexOf('blockaddress', start);
+    if (keyword < 0) {
+        return undefined;
+    }
+
+    const regex = BLOCKADDRESS_REGEX;
+    regex.lastIndex = keyword;
+    const match = regex.exec(code);
+    return match && match.index + match[0].length - match[2].length === start ? match[1] : undefined;
+}
+
+/**
  * Get the function containing a given position
  */
 export function getFunctionAtPosition(
@@ -811,11 +865,30 @@ export function getSymbolAtPosition(
         return symbol;
     }
 
-    const parsed = parseDocument(document);
-    return {
-        ...symbol,
-        functionName: getFunctionAtPosition(parsed, position),
-    };
+    return scopeSymbol(document, parseDocument(document), symbol);
+}
+
+/**
+ * Attach the function that a local or label belongs to.
+ */
+function scopeSymbol(
+    document: vscode.TextDocument,
+    parsed: ParsedDocument,
+    symbol: SymbolAtPosition
+): SymbolAtPosition {
+    if (symbol.kind !== SymbolKind.LocalValue && symbol.kind !== SymbolKind.Label) {
+        return symbol;
+    }
+
+    const { start } = symbol.range;
+    if (symbol.kind === SymbolKind.LocalValue) {
+        const code = getReferenceCode(getLineText(document, start.line));
+        const blockAddressFunction = getBlockAddressFunction(code, start.character);
+        if (blockAddressFunction) {
+            return { ...symbol, functionName: blockAddressFunction };
+        }
+    }
+    return { ...symbol, functionName: getFunctionAtPosition(parsed, start) };
 }
 
 /**
@@ -836,11 +909,7 @@ export function getSymbolAndParsedDocument(
         return null;
     }
 
-    const symbol = (rawSymbol.kind === SymbolKind.LocalValue || rawSymbol.kind === SymbolKind.Label)
-        ? { ...rawSymbol, functionName: getFunctionAtPosition(parsed, position) }
-        : rawSymbol;
-
-    return { symbol, parsed };
+    return { symbol: scopeSymbol(document, parsed, rawSymbol), parsed };
 }
 
 /**
