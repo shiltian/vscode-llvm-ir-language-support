@@ -186,98 +186,85 @@ function normalizeLines(text: string): string[] {
     return text.replace(/\r\n?/g, '\n').split('\n');
 }
 
-function getCodeBeforeComment(line: string): string {
-    let inString = false;
+const CHAR_QUOTE = 34;
+const CHAR_DOLLAR = 36;
+const CHAR_PERCENT = 37;
+const CHAR_SEMICOLON = 59;
+const CHAR_AT = 64;
+const CHAR_OPEN_BRACE = 123;
+const CHAR_CLOSE_BRACE = 125;
 
-    for (let i = 0; i < line.length; i++) {
-        const char = line[i];
-
-        if (inString) {
-            if (char === '\\') {
-                i++;
-            } else if (char === '"') {
-                inString = false;
-            }
-            continue;
+/**
+ * Index of the quote that closes the string opening at `start`, or the last index of
+ * the line if the string is unterminated.
+ */
+function findStringEnd(line: string, start: number): number {
+    let i = start + 1;
+    for (;;) {
+        const quote = line.indexOf('"', i);
+        if (quote < 0) {
+            return line.length - 1;
         }
-
-        if (char === ';') {
-            return line.substring(0, i);
+        const backslash = line.indexOf('\\', i);
+        if (backslash < 0 || backslash > quote) {
+            return quote;
         }
-
-        if (char === '"') {
-            inString = true;
-        }
+        i = backslash + 2;
     }
-
-    return line;
 }
 
+/**
+ * The code before any comment, with string literals blanked out. Quoted identifiers
+ * (a sigil followed by a quote) are kept so that they can still be matched.
+ */
 function getReferenceCode(line: string): string {
-    const code = getCodeBeforeComment(line);
-    const chars = code.split('');
-
-    for (let i = 0; i < chars.length; i++) {
-        const char = chars[i];
-        const prev = i > 0 ? chars[i - 1] : '';
-
-        if (char !== '"') {
-            continue;
-        }
-
-        // Quoted identifiers use a sigil before the quote and should remain matchable.
-        if (prev === '@' || prev === '%' || prev === '$') {
-            i = skipQuotedString(chars, i);
-            continue;
-        }
-
-        const end = skipQuotedString(chars, i);
-        for (let j = i; j <= end && j < chars.length; j++) {
-            chars[j] = ' ';
-        }
-        i = end;
+    let quote = line.indexOf('"');
+    let semicolon = line.indexOf(';');
+    if (quote < 0 || (semicolon >= 0 && semicolon < quote)) {
+        return semicolon < 0 ? line : line.substring(0, semicolon);
     }
 
-    return chars.join('');
-}
+    let code = '';
+    let copied = 0;
+    for (;;) {
+        const end = findStringEnd(line, quote);
+        const sigil = quote > 0 ? line.charCodeAt(quote - 1) : 0;
+        if (sigil !== CHAR_AT && sigil !== CHAR_PERCENT && sigil !== CHAR_DOLLAR) {
+            code += line.substring(copied, quote) + ' '.repeat(end - quote + 1);
+            copied = end + 1;
+        }
 
-function skipQuotedString(chars: string[], start: number): number {
-    for (let i = start + 1; i < chars.length; i++) {
-        if (chars[i] === '\\') {
-            i++;
-        } else if (chars[i] === '"') {
-            return i;
+        quote = line.indexOf('"', end + 1);
+        if (semicolon >= 0 && semicolon <= end) {
+            semicolon = line.indexOf(';', end + 1);
+        }
+        if (semicolon >= 0 && (quote < 0 || semicolon < quote)) {
+            return code + line.substring(copied, semicolon);
+        }
+        if (quote < 0) {
+            return copied === 0 ? line : code + line.substring(copied);
         }
     }
-    return chars.length - 1;
 }
 
 function countBracesOutsideStringsAndComments(line: string): number {
-    const code = getCodeBeforeComment(line);
-    let inString = false;
+    if (line.indexOf('{') < 0 && line.indexOf('}') < 0) {
+        return 0;
+    }
+
     let delta = 0;
-
-    for (let i = 0; i < code.length; i++) {
-        const char = code[i];
-
-        if (inString) {
-            if (char === '\\') {
-                i++;
-            } else if (char === '"') {
-                inString = false;
-            }
-            continue;
-        }
-
-        if (char === '"') {
-            inString = true;
-        } else if (char === '{') {
+    for (let i = 0; i < line.length; i++) {
+        const char = line.charCodeAt(i);
+        if (char === CHAR_QUOTE) {
+            i = findStringEnd(line, i);
+        } else if (char === CHAR_SEMICOLON) {
+            break;
+        } else if (char === CHAR_OPEN_BRACE) {
             delta++;
-        } else if (char === '}') {
+        } else if (char === CHAR_CLOSE_BRACE) {
             delta--;
         }
     }
-
     return delta;
 }
 
