@@ -4,6 +4,7 @@
 
 import * as assert from 'assert';
 
+import { getRawSymbolAtPosition } from '../../llvmIrParser';
 import { LLVMIRDefinitionProvider } from '../../providers/definitionProvider';
 import { LLVMIRDocumentHighlightProvider } from '../../providers/documentHighlightProvider';
 import { LLVMIRDocumentSymbolProvider } from '../../providers/documentSymbolProvider';
@@ -351,6 +352,29 @@ define i32 @named(i1 %c) {
                 /implicitly numbered/
             );
         }
+    });
+
+    it('should accept every character LLVM allows in metadata names', () => {
+        const doc = createMockDocument(`define void @f() !my-kind !0 {
+  ret void, !a$b !1
+}
+!my-md = !{!0}
+!$dollar = !{!1}
+!.dot = !{!0}
+!0 = !{}
+!1 = !{}`);
+        const symbols = new LLVMIRDocumentSymbolProvider().provideDocumentSymbols(doc, activeToken) as any[];
+        assert.deepStrictEqual(
+            symbols.filter(symbol => symbol.name.startsWith('!')).map(symbol => symbol.name).sort(),
+            ['!$dollar', '!.dot', '!my-md']
+        );
+        assert.strictEqual(definitionText(doc, 3, 4), '3:0:!my-md');
+        for (const [line, character, name] of [[0, 23, '!my-kind'], [1, 14, '!a$b'], [5, 3, '!.dot']] as const) {
+            assert.strictEqual(getRawSymbolAtPosition(doc, new vscodeMock.Position(line, character))?.name, name);
+        }
+
+        const edits = new LLVMIRRenameProvider().provideRenameEdits(doc, new vscodeMock.Position(3, 4), 'your-md', activeToken);
+        assert.deepStrictEqual(rangeTexts(doc, (edits as any).get(doc.uri)), ['3:1:my-md']);
     });
 
     it('should only highlight numbered metadata uses', () => {

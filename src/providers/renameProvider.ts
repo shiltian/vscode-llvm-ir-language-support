@@ -93,7 +93,7 @@ function validateNewName(kind: SymbolKind, oldName: string, newName: string): vo
 
     switch (kind) {
         case SymbolKind.Metadata:
-            if (!/^(?:[a-zA-Z_][a-zA-Z0-9_.]*|[0-9]+)$/.test(newName)) {
+            if (!/^(?:[-a-zA-Z$._\\][-a-zA-Z$._0-9\\]*|[0-9]+)$/.test(newName)) {
                 throw new Error('Invalid metadata name');
             }
             return;

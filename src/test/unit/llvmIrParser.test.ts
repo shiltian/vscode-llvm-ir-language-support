@@ -706,8 +706,8 @@ describe('LLVM IR Grammar', () => {
         const languageConfig = JSON.parse(fs.readFileSync(languageConfigPath, 'utf8'));
         const wordPattern = new RegExp(languageConfig.wordPattern);
 
-        for (const symbol of ['%local', '@global', '!llvm.module.flags', '!0', '#12', '$comdat']) {
-            assert.match(symbol, wordPattern, `${symbol} should match the word pattern`);
+        for (const symbol of ['%local', '@global', '!llvm.module.flags', '!my-md', '!$x\\5C', '!0', '#12', '$comdat']) {
+            assert.strictEqual(symbol.match(wordPattern)?.[0], symbol, `${symbol} should match the word pattern`);
         }
     });
 });
