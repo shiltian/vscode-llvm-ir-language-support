@@ -191,6 +191,7 @@ const CHAR_QUOTE = 34;
 const CHAR_DOLLAR = 36;
 const CHAR_PERCENT = 37;
 const CHAR_SEMICOLON = 59;
+const CHAR_EQUALS = 61;
 const CHAR_AT = 64;
 const CHAR_LOWER_A = 97;
 const CHAR_LOWER_D = 100;
@@ -209,8 +210,8 @@ function isWhitespace(char: number): boolean {
     );
 }
 
-function firstNonWhitespace(line: string): number {
-    for (let i = 0; i < line.length; i++) {
+function firstNonWhitespace(line: string, start = 0): number {
+    for (let i = start; i < line.length; i++) {
         if (!isWhitespace(line.charCodeAt(i))) {
             return i;
         }
@@ -648,87 +649,99 @@ function parseReferences(
     currentFunction: string | null
 ): void {
     const codePart = getReferenceCode(line);
+    let match;
 
     // Global references: @name, @"name", @0
-    const globalRefRegex = GLOBAL_TOKEN_REGEX;
-    globalRefRegex.lastIndex = 0;
-    let match;
-    while ((match = globalRefRegex.exec(codePart)) !== null) {
-        const fullName = match[0];
-        addReference(references, referencesByKey, {
-            name: fullName,
-            kind: SymbolKind.GlobalValue,
-            range: new vscode.Range(lineNum, match.index, lineNum, match.index + fullName.length),
-        });
+    if (codePart.indexOf('@') >= 0) {
+        const globalRefRegex = GLOBAL_TOKEN_REGEX;
+        globalRefRegex.lastIndex = 0;
+        while ((match = globalRefRegex.exec(codePart)) !== null) {
+            const fullName = match[0];
+            addReference(references, referencesByKey, {
+                name: fullName,
+                kind: SymbolKind.GlobalValue,
+                range: new vscode.Range(lineNum, match.index, lineNum, match.index + fullName.length),
+            });
+        }
     }
 
-    // Local references: %name, %"name", %0
-    const localRefRegex = LOCAL_TOKEN_REGEX;
-    localRefRegex.lastIndex = 0;
-    while ((match = localRefRegex.exec(codePart)) !== null) {
-        const fullName = match[0];
-        addReference(references, referencesByKey, {
-            name: fullName,
-            kind: SymbolKind.LocalValue,
-            range: new vscode.Range(lineNum, match.index, lineNum, match.index + fullName.length),
-            functionName: currentFunction || undefined,
-        });
-    }
+    if (codePart.indexOf('%') >= 0) {
+        // Local references: %name, %"name", %0
+        const localRefRegex = LOCAL_TOKEN_REGEX;
+        localRefRegex.lastIndex = 0;
+        while ((match = localRefRegex.exec(codePart)) !== null) {
+            const fullName = match[0];
+            addReference(references, referencesByKey, {
+                name: fullName,
+                kind: SymbolKind.LocalValue,
+                range: new vscode.Range(lineNum, match.index, lineNum, match.index + fullName.length),
+                functionName: currentFunction || undefined,
+            });
+        }
 
-    // Label references in branch instructions: label %labelname or br ... label %name
-    const labelRefRegex = LABEL_REFERENCE_REGEX;
-    labelRefRegex.lastIndex = 0;
-    while ((match = labelRefRegex.exec(codePart)) !== null) {
-        const labelName = match[1];
-        const fullMatch = match[0];
-        const nameStart = match.index + fullMatch.lastIndexOf('%') + 1;
-        addReference(references, referencesByKey, {
-            name: labelName,
-            kind: SymbolKind.Label,
-            range: new vscode.Range(lineNum, nameStart, lineNum, nameStart + labelName.length),
-            functionName: currentFunction || undefined,
-        });
+        // Label references in branch instructions: label %labelname or br ... label %name
+        if (codePart.indexOf('label') >= 0) {
+            const labelRefRegex = LABEL_REFERENCE_REGEX;
+            labelRefRegex.lastIndex = 0;
+            while ((match = labelRefRegex.exec(codePart)) !== null) {
+                const labelName = match[1];
+                const fullMatch = match[0];
+                const nameStart = match.index + fullMatch.lastIndexOf('%') + 1;
+                addReference(references, referencesByKey, {
+                    name: labelName,
+                    kind: SymbolKind.Label,
+                    range: new vscode.Range(lineNum, nameStart, lineNum, nameStart + labelName.length),
+                    functionName: currentFunction || undefined,
+                });
+            }
+        }
     }
 
     // Metadata references: !name, !0
-    const metadataRefRegex = METADATA_TOKEN_REGEX;
-    metadataRefRegex.lastIndex = 0;
-    while ((match = metadataRefRegex.exec(codePart)) !== null) {
-        // Skip if it's a definition (has = after it)
-        const afterMatch = codePart.substring(match.index + match[0].length).trim();
-        if (afterMatch.startsWith('=')) {
-            continue;
+    if (codePart.indexOf('!') >= 0) {
+        const metadataRefRegex = METADATA_TOKEN_REGEX;
+        metadataRefRegex.lastIndex = 0;
+        while ((match = metadataRefRegex.exec(codePart)) !== null) {
+            // Skip if it's a definition (has = after it)
+            const next = firstNonWhitespace(codePart, match.index + match[0].length);
+            if (next >= 0 && codePart.charCodeAt(next) === CHAR_EQUALS) {
+                continue;
+            }
+            addReference(references, referencesByKey, {
+                name: match[0],
+                kind: SymbolKind.Metadata,
+                range: new vscode.Range(lineNum, match.index, lineNum, match.index + match[0].length),
+            });
         }
-        addReference(references, referencesByKey, {
-            name: match[0],
-            kind: SymbolKind.Metadata,
-            range: new vscode.Range(lineNum, match.index, lineNum, match.index + match[0].length),
-        });
     }
 
     // Attribute group references: #0
-    const attrRegex = ATTRIBUTE_GROUP_TOKEN_REGEX;
-    attrRegex.lastIndex = 0;
-    while ((match = attrRegex.exec(codePart)) !== null) {
-        const fullName = match[0];
-        addReference(references, referencesByKey, {
-            name: fullName,
-            kind: SymbolKind.AttributeGroup,
-            range: new vscode.Range(lineNum, match.index, lineNum, match.index + fullName.length),
-        });
+    if (codePart.indexOf('#') >= 0) {
+        const attrRegex = ATTRIBUTE_GROUP_TOKEN_REGEX;
+        attrRegex.lastIndex = 0;
+        while ((match = attrRegex.exec(codePart)) !== null) {
+            const fullName = match[0];
+            addReference(references, referencesByKey, {
+                name: fullName,
+                kind: SymbolKind.AttributeGroup,
+                range: new vscode.Range(lineNum, match.index, lineNum, match.index + fullName.length),
+            });
+        }
     }
 
     // Comdat references: comdat($name)
-    const comdatRefRegex = COMDAT_REFERENCE_REGEX;
-    comdatRefRegex.lastIndex = 0;
-    while ((match = comdatRefRegex.exec(codePart)) !== null) {
-        const name = match[1];
-        const nameStart = match.index + match[0].indexOf(name);
-        addReference(references, referencesByKey, {
-            name,
-            kind: SymbolKind.Comdat,
-            range: new vscode.Range(lineNum, nameStart, lineNum, nameStart + name.length),
-        });
+    if (codePart.indexOf('comdat') >= 0) {
+        const comdatRefRegex = COMDAT_REFERENCE_REGEX;
+        comdatRefRegex.lastIndex = 0;
+        while ((match = comdatRefRegex.exec(codePart)) !== null) {
+            const name = match[1];
+            const nameStart = match.index + match[0].indexOf(name);
+            addReference(references, referencesByKey, {
+                name,
+                kind: SymbolKind.Comdat,
+                range: new vscode.Range(lineNum, nameStart, lineNum, nameStart + name.length),
+            });
+        }
     }
 }
 
