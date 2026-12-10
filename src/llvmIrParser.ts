@@ -186,13 +186,37 @@ function normalizeLines(text: string): string[] {
     return text.replace(/\r\n?/g, '\n').split('\n');
 }
 
+const CHAR_EXCLAMATION = 33;
 const CHAR_QUOTE = 34;
 const CHAR_DOLLAR = 36;
 const CHAR_PERCENT = 37;
 const CHAR_SEMICOLON = 59;
 const CHAR_AT = 64;
+const CHAR_LOWER_A = 97;
+const CHAR_LOWER_D = 100;
 const CHAR_OPEN_BRACE = 123;
 const CHAR_CLOSE_BRACE = 125;
+
+/** Same character set as `\s` and `String.prototype.trim`. */
+function isWhitespace(char: number): boolean {
+    if (char === 32 || (char >= 9 && char <= 13)) {
+        return true;
+    }
+    return char >= 0xa0 && (
+        char === 0xa0 || char === 0x1680 || (char >= 0x2000 && char <= 0x200a) ||
+        char === 0x2028 || char === 0x2029 || char === 0x202f || char === 0x205f ||
+        char === 0x3000 || char === 0xfeff
+    );
+}
+
+function firstNonWhitespace(line: string): number {
+    for (let i = 0; i < line.length; i++) {
+        if (!isWhitespace(line.charCodeAt(i))) {
+            return i;
+        }
+    }
+    return -1;
+}
 
 /**
  * Index of the quote that closes the string opening at `start`, or the last index of
@@ -298,15 +322,15 @@ export function parseDocument(
         }
 
         const line = lines[lineNum];
-        const trimmedLine = line.trim();
+        const first = firstNonWhitespace(line);
 
         // Skip empty lines and comments for function detection
-        if (trimmedLine === '' || trimmedLine.startsWith(';')) {
+        if (first < 0 || line.charCodeAt(first) === CHAR_SEMICOLON) {
             continue;
         }
 
         // Function definition start: define ... @name(...) ... {
-        const funcMatch = FUNCTION_DEFINITION_REGEX.exec(line);
+        const funcMatch = line.charCodeAt(first) === CHAR_LOWER_D ? FUNCTION_DEFINITION_REGEX.exec(line) : null;
         if (funcMatch && currentFunction === null) {
             currentFunction = funcMatch[1];
             functionStartLine = lineNum;
@@ -340,16 +364,16 @@ export function parseDocument(
         }
 
         const line = lines[lineNum];
-        const trimmedLine = line.trim();
+        const first = firstNonWhitespace(line);
         currentFunction = functionNameByLine[lineNum] || null;
 
         // Skip empty lines and comments
-        if (trimmedLine === '' || trimmedLine.startsWith(';')) {
+        if (first < 0 || line.charCodeAt(first) === CHAR_SEMICOLON) {
             continue;
         }
 
         // Parse definitions
-        parseDefinitions(line, lineNum, definitions, currentFunction, functionScopes);
+        parseDefinitions(line, lineNum, first, definitions, currentFunction, functionScopes);
 
         // Parse references
         parseReferences(line, lineNum, references, referencesByKey, currentFunction);
@@ -366,194 +390,145 @@ export function parseDocument(
 function parseDefinitions(
     line: string,
     lineNum: number,
+    first: number,
     definitions: Map<string, SymbolDefinition>,
     currentFunction: string | null,
     functionScopes: FunctionScope[]
 ): void {
-    // Named type definition: %typename = type ...
-    const typeMatch = TYPE_DEFINITION_REGEX.exec(line);
-    if (typeMatch) {
-        const name = typeMatch[1];
-        const startCol = line.indexOf(name);
-        const def: SymbolDefinition = {
+    let match: RegExpExecArray | null;
+
+    switch (line.charCodeAt(first)) {
+        case CHAR_PERCENT:
+            // Named type definition: %typename = type ...
+            if ((match = TYPE_DEFINITION_REGEX.exec(line))) {
+                addLineDefinition(definitions, SymbolKind.NamedType, match[1], line, lineNum, line.trim());
+                return;
+            }
+
+            // Local value definition: %name = ... (must be inside a function)
+            if (currentFunction && (match = LOCAL_DEFINITION_REGEX.exec(line))) {
+                addLineDefinition(
+                    definitions, SymbolKind.LocalValue, match[1], line, lineNum, line.trim(), currentFunction
+                );
+            }
+            return;
+
+        case CHAR_AT:
+            // Global variable definition: @name = ...
+            if ((match = GLOBAL_DEFINITION_REGEX.exec(line)) && !line.includes(' alias ') && !line.includes(' ifunc ')) {
+                addLineDefinition(definitions, SymbolKind.GlobalValue, match[1], line, lineNum, line.trim());
+            }
+
+            // Alias definition: @name = ... alias ...
+            if ((match = ALIAS_DEFINITION_REGEX.exec(line))) {
+                addLineDefinition(definitions, SymbolKind.GlobalValue, match[1], line, lineNum, 'alias: ' + line.trim());
+            }
+
+            // IFUNC definition: @name = ... ifunc ...
+            if ((match = IFUNC_DEFINITION_REGEX.exec(line))) {
+                addLineDefinition(definitions, SymbolKind.GlobalValue, match[1], line, lineNum, 'ifunc: ' + line.trim());
+            }
+            return;
+
+        case CHAR_EXCLAMATION:
+            // Metadata definition: !name = ... or !0 = ...
+            if ((match = METADATA_DEFINITION_REGEX.exec(line))) {
+                addLineDefinition(definitions, SymbolKind.Metadata, match[1], line, lineNum, line.trim());
+            }
+            return;
+
+        case CHAR_LOWER_D:
+            if (line.startsWith('define', first) && (match = FUNCTION_DEFINITION_REGEX.exec(line))) {
+                parseFunctionDefinition(line, lineNum, match, definitions, functionScopes);
+            } else if (line.startsWith('declare', first) && (match = FUNCTION_DECLARATION_REGEX.exec(line))) {
+                const def = addLineDefinition(definitions, SymbolKind.Function, match[1], line, lineNum, line.trim());
+                definitions.set(getSymbolKey(SymbolKind.GlobalValue, def.name), def);
+            }
+            break;
+
+        case CHAR_LOWER_A:
+            // Attribute group definition: attributes #0 = { ... }
+            if (line.startsWith('attributes', first) && (match = ATTRIBUTE_GROUP_DEFINITION_REGEX.exec(line))) {
+                addLineDefinition(definitions, SymbolKind.AttributeGroup, match[1], line, lineNum, line.trim());
+            }
+            break;
+
+        case CHAR_DOLLAR:
+            // Comdat definition: $name = comdat ...
+            if ((match = COMDAT_DEFINITION_REGEX.exec(line))) {
+                addLineDefinition(definitions, SymbolKind.Comdat, match[1], line, lineNum, line.trim());
+            }
+            break;
+    }
+
+    // Label definition: labelname: (must be inside a function)
+    if (currentFunction && (match = LABEL_DEFINITION_REGEX.exec(line))) {
+        const indent = match[1].length;
+        const name = match[2];
+        definitions.set(getSymbolKey(SymbolKind.Label, name, currentFunction), {
             name,
-            kind: SymbolKind.NamedType,
+            kind: SymbolKind.Label,
             range: new vscode.Range(lineNum, 0, lineNum, line.length),
-            selectionRange: new vscode.Range(lineNum, startCol, lineNum, startCol + name.length),
-            detail: line.trim(),
-        };
-        definitions.set(getSymbolKey(SymbolKind.NamedType, name), def);
-        return; // Type definitions are not inside functions
+            selectionRange: new vscode.Range(lineNum, indent, lineNum, indent + name.length),
+            detail: `label ${name}`,
+            functionName: currentFunction,
+        });
     }
+}
 
-    // Global variable definition: @name = ...
-    const globalVarMatch = GLOBAL_DEFINITION_REGEX.exec(line);
-    if (globalVarMatch && !line.includes(' alias ') && !line.includes(' ifunc ') && !line.match(/^\s*define\b/)) {
-        const name = globalVarMatch[1];
-        const startCol = line.indexOf(name);
-        const def: SymbolDefinition = {
-            name,
-            kind: SymbolKind.GlobalValue,
-            range: new vscode.Range(lineNum, 0, lineNum, line.length),
-            selectionRange: new vscode.Range(lineNum, startCol, lineNum, startCol + name.length),
-            detail: line.trim(),
-        };
-        definitions.set(getSymbolKey(SymbolKind.GlobalValue, name), def);
-    }
+function addLineDefinition(
+    definitions: Map<string, SymbolDefinition>,
+    kind: SymbolKind,
+    name: string,
+    line: string,
+    lineNum: number,
+    detail: string,
+    functionName?: string
+): SymbolDefinition {
+    const startCol = line.indexOf(name);
+    const def: SymbolDefinition = {
+        name,
+        kind,
+        range: new vscode.Range(lineNum, 0, lineNum, line.length),
+        selectionRange: new vscode.Range(lineNum, startCol, lineNum, startCol + name.length),
+        detail,
+        functionName,
+    };
+    definitions.set(getSymbolKey(kind, name, functionName), def);
+    return def;
+}
 
-    // Alias definition: @name = ... alias ...
-    const aliasMatch = ALIAS_DEFINITION_REGEX.exec(line);
-    if (aliasMatch) {
-        const name = aliasMatch[1];
-        const startCol = line.indexOf(name);
-        const def: SymbolDefinition = {
-            name,
-            kind: SymbolKind.GlobalValue,
-            range: new vscode.Range(lineNum, 0, lineNum, line.length),
-            selectionRange: new vscode.Range(lineNum, startCol, lineNum, startCol + name.length),
-            detail: 'alias: ' + line.trim(),
-        };
-        definitions.set(getSymbolKey(SymbolKind.GlobalValue, name), def);
-    }
+function parseFunctionDefinition(
+    line: string,
+    lineNum: number,
+    match: RegExpExecArray,
+    definitions: Map<string, SymbolDefinition>,
+    functionScopes: FunctionScope[]
+): void {
+    const name = match[1];
+    const startCol = line.indexOf(name);
 
-    // IFUNC definition: @name = ... ifunc ...
-    const ifuncMatch = IFUNC_DEFINITION_REGEX.exec(line);
-    if (ifuncMatch) {
-        const name = ifuncMatch[1];
-        const startCol = line.indexOf(name);
-        const def: SymbolDefinition = {
-            name,
-            kind: SymbolKind.GlobalValue,
-            range: new vscode.Range(lineNum, 0, lineNum, line.length),
-            selectionRange: new vscode.Range(lineNum, startCol, lineNum, startCol + name.length),
-            detail: 'ifunc: ' + line.trim(),
-        };
-        definitions.set(getSymbolKey(SymbolKind.GlobalValue, name), def);
-    }
+    // Find the function's end line
+    const funcScope = functionScopes.find(s => s.name === name);
+    const funcEndLine = funcScope ? funcScope.endLine : lineNum;
 
-    // Function definition: define ... @name(...)
-    const funcDefMatch = FUNCTION_DEFINITION_REGEX.exec(line);
-    if (funcDefMatch) {
-        const name = funcDefMatch[1];
-        const startCol = line.indexOf(name);
+    const def: SymbolDefinition = {
+        name,
+        kind: SymbolKind.Function,
+        range: new vscode.Range(lineNum, 0, funcEndLine, 0),
+        selectionRange: new vscode.Range(lineNum, startCol, lineNum, startCol + name.length),
+        detail: line.trim(),
+        functionRange: new vscode.Range(lineNum, 0, funcEndLine, 0),
+    };
+    definitions.set(getSymbolKey(SymbolKind.Function, name), def);
+    // Also add as GlobalValue for references
+    definitions.set(getSymbolKey(SymbolKind.GlobalValue, name), def);
 
-        // Find the function's end line
-        const funcScope = functionScopes.find(s => s.name === name);
-        const funcEndLine = funcScope ? funcScope.endLine : lineNum;
-
-        const def: SymbolDefinition = {
-            name,
-            kind: SymbolKind.Function,
-            range: new vscode.Range(lineNum, 0, funcEndLine, 0),
-            selectionRange: new vscode.Range(lineNum, startCol, lineNum, startCol + name.length),
-            detail: line.trim(),
-            functionRange: new vscode.Range(lineNum, 0, funcEndLine, 0),
-        };
-        definitions.set(getSymbolKey(SymbolKind.Function, name), def);
-        // Also add as GlobalValue for references
-        definitions.set(getSymbolKey(SymbolKind.GlobalValue, name), def);
-
-        // Parse function parameters - they belong to this function's scope
-        // Use balanced parentheses matching to handle cases like addrspace(1)
-        const paramsStr = extractBalancedParentheses(line, funcDefMatch[0].length - 1);
-        if (paramsStr) {
-            parseParameters(paramsStr, lineNum, line, definitions, name);
-        }
-    }
-
-    // Function declaration: declare ... @name(...)
-    const funcDeclMatch = FUNCTION_DECLARATION_REGEX.exec(line);
-    if (funcDeclMatch) {
-        const name = funcDeclMatch[1];
-        const startCol = line.indexOf(name);
-        const def: SymbolDefinition = {
-            name,
-            kind: SymbolKind.Function,
-            range: new vscode.Range(lineNum, 0, lineNum, line.length),
-            selectionRange: new vscode.Range(lineNum, startCol, lineNum, startCol + name.length),
-            detail: line.trim(),
-        };
-        definitions.set(getSymbolKey(SymbolKind.Function, name), def);
-        definitions.set(getSymbolKey(SymbolKind.GlobalValue, name), def);
-    }
-
-    // Local value definition: %name = ... (must be inside a function)
-    if (currentFunction) {
-        const localMatch = LOCAL_DEFINITION_REGEX.exec(line);
-        if (localMatch && !typeMatch) {  // Exclude type definitions
-            const name = localMatch[1];
-            const startCol = line.indexOf(name);
-            const def: SymbolDefinition = {
-                name,
-                kind: SymbolKind.LocalValue,
-                range: new vscode.Range(lineNum, 0, lineNum, line.length),
-                selectionRange: new vscode.Range(lineNum, startCol, lineNum, startCol + name.length),
-                detail: line.trim(),
-                functionName: currentFunction,
-            };
-            definitions.set(getSymbolKey(SymbolKind.LocalValue, name, currentFunction), def);
-        }
-
-        // Label definition: labelname: (must be inside a function)
-        const labelMatch = LABEL_DEFINITION_REGEX.exec(line);
-        if (labelMatch) {
-            const indent = labelMatch[1].length;
-            const name = labelMatch[2];
-            const def: SymbolDefinition = {
-                name,
-                kind: SymbolKind.Label,
-                range: new vscode.Range(lineNum, 0, lineNum, line.length),
-                selectionRange: new vscode.Range(lineNum, indent, lineNum, indent + name.length),
-                detail: `label ${name}`,
-                functionName: currentFunction,
-            };
-            definitions.set(getSymbolKey(SymbolKind.Label, name, currentFunction), def);
-        }
-    }
-
-    // Metadata definition: !name = ... or !0 = ...
-    const metadataMatch = METADATA_DEFINITION_REGEX.exec(line);
-    if (metadataMatch) {
-        const name = metadataMatch[1];
-        const startCol = line.indexOf(name);
-        const def: SymbolDefinition = {
-            name,
-            kind: SymbolKind.Metadata,
-            range: new vscode.Range(lineNum, 0, lineNum, line.length),
-            selectionRange: new vscode.Range(lineNum, startCol, lineNum, startCol + name.length),
-            detail: line.trim(),
-        };
-        definitions.set(getSymbolKey(SymbolKind.Metadata, name), def);
-    }
-
-    // Attribute group definition: attributes #0 = { ... }
-    const attrMatch = ATTRIBUTE_GROUP_DEFINITION_REGEX.exec(line);
-    if (attrMatch) {
-        const name = attrMatch[1];
-        const startCol = line.indexOf(name);
-        const def: SymbolDefinition = {
-            name,
-            kind: SymbolKind.AttributeGroup,
-            range: new vscode.Range(lineNum, 0, lineNum, line.length),
-            selectionRange: new vscode.Range(lineNum, startCol, lineNum, startCol + name.length),
-            detail: line.trim(),
-        };
-        definitions.set(getSymbolKey(SymbolKind.AttributeGroup, name), def);
-    }
-
-    // Comdat definition: $name = comdat ...
-    const comdatMatch = COMDAT_DEFINITION_REGEX.exec(line);
-    if (comdatMatch) {
-        const name = comdatMatch[1];
-        const startCol = line.indexOf(name);
-        const def: SymbolDefinition = {
-            name,
-            kind: SymbolKind.Comdat,
-            range: new vscode.Range(lineNum, 0, lineNum, line.length),
-            selectionRange: new vscode.Range(lineNum, startCol, lineNum, startCol + name.length),
-            detail: line.trim(),
-        };
-        definitions.set(getSymbolKey(SymbolKind.Comdat, name), def);
+    // Parse function parameters - they belong to this function's scope
+    // Use balanced parentheses matching to handle cases like addrspace(1)
+    const paramsStr = extractBalancedParentheses(line, match[0].length - 1);
+    if (paramsStr) {
+        parseParameters(paramsStr, lineNum, line, definitions, name);
     }
 }
 
