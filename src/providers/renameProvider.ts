@@ -235,6 +235,9 @@ export class LLVMIRRenameProvider implements vscode.RenameProvider {
         token: vscode.CancellationToken
     ): vscode.ProviderResult<vscode.Range | { range: vscode.Range; placeholder: string }> {
         const result = getSymbolAndParsedDocument(document, position, token);
+        if (token.isCancellationRequested) {
+            return null;
+        }
         if (!result) {
             throw new Error('Cannot rename this element');
         }

@@ -530,6 +530,20 @@ define i32 @unused(i32 %0, i32) {
         }
     });
 
+    it('should not report an error when a rename is cancelled', () => {
+        const doc = createMockDocument(`define i32 @f(i32 %a) {
+  ret i32 %a
+}`);
+        const rename = new LLVMIRRenameProvider();
+        const position = new vscodeMock.Position(1, 11);
+        const cancelledToken = { isCancellationRequested: true } as any;
+
+        assert.strictEqual(rename.prepareRename(doc, position, cancelledToken), null);
+        assert.strictEqual(rename.provideRenameEdits(doc, position, 'b', cancelledToken), null);
+        assert.ok(rename.prepareRename(doc, position, activeToken));
+        assert.throws(() => rename.prepareRename(doc, new vscodeMock.Position(1, 3), activeToken), /Cannot rename/);
+    });
+
     it('should only highlight numbered metadata uses', () => {
         const doc = createMockDocument(`define void @test(ptr %p) !custom !5 {
   %v = load i32, ptr %p, align 4, !my.kind !6
