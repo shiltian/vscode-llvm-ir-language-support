@@ -11,6 +11,7 @@ import * as path from 'path';
 
 // Import parser - vscode is mocked by setup.ts
 import {
+    MAX_CACHED_DOCUMENTS,
     ParsedDocument,
     SymbolKind,
     SymbolReference,
@@ -699,6 +700,20 @@ describe('LLVM IR Grammar', () => {
         for (const symbol of ['%local', '@global', '!llvm.module.flags', '!0', '#12', '$comdat']) {
             assert.match(symbol, wordPattern, `${symbol} should match the word pattern`);
         }
+    });
+});
+
+describe('Document Cache', () => {
+    it('should keep only the most recently used documents', () => {
+        const docs = Array.from({ length: MAX_CACHED_DOCUMENTS + 1 }, (_, i) =>
+            createMockDocument(`@g${i} = global i32 0`));
+        const parsed = docs.slice(0, MAX_CACHED_DOCUMENTS).map(doc => parseDocument(doc));
+
+        assert.strictEqual(parseDocument(docs[0]), parsed[0], 'A cached document should not be parsed again');
+        parseDocument(docs[MAX_CACHED_DOCUMENTS]);
+
+        assert.strictEqual(parseDocument(docs[0]), parsed[0], 'A recently used document should stay cached');
+        assert.notStrictEqual(parseDocument(docs[1]), parsed[1], 'The least recently used document should be evicted');
     });
 });
 

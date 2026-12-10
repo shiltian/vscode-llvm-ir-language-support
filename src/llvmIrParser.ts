@@ -79,8 +79,10 @@ export interface ResolvedSymbol {
 }
 
 /**
- * Cache for parsed documents
+ * Parsed documents, least recently used first. A parse of a large module can take
+ * hundreds of megabytes, so only a few are kept.
  */
+export const MAX_CACHED_DOCUMENTS = 4;
 const documentCache = new Map<string, { version: number; parsed: ParsedDocument }>();
 
 const LOCAL_NAME_PATTERN = '%(?:[-a-zA-Z$._][-a-zA-Z$._0-9]*|"[^"]+"|[0-9]+)';
@@ -301,8 +303,11 @@ export function parseDocument(
     document: vscode.TextDocument,
     token?: vscode.CancellationToken
 ): ParsedDocument {
-    const cached = documentCache.get(document.uri.toString());
+    const cacheKey = document.uri.toString();
+    const cached = documentCache.get(cacheKey);
     if (cached && cached.version === document.version) {
+        documentCache.delete(cacheKey);
+        documentCache.set(cacheKey, cached);
         return cached.parsed;
     }
 
@@ -389,7 +394,11 @@ export function parseDocument(
     }
 
     const parsed = { definitions, referencesByKey, functionScopes, functionNameByLine };
-    documentCache.set(document.uri.toString(), { version: document.version, parsed });
+    documentCache.delete(cacheKey);
+    documentCache.set(cacheKey, { version: document.version, parsed });
+    if (documentCache.size > MAX_CACHED_DOCUMENTS) {
+        documentCache.delete(documentCache.keys().next().value!);
+    }
     return parsed;
 }
 
