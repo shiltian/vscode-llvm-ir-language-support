@@ -131,6 +131,38 @@ class MockWorkspaceEdit {
     }
 }
 
+// Disposable class
+class MockDisposable {
+    constructor(callOnDispose = () => {}) {
+        this.callOnDispose = callOnDispose;
+    }
+
+    dispose() {
+        this.callOnDispose();
+    }
+}
+
+// EventEmitter class
+class MockEventEmitter {
+    constructor() {
+        this.listeners = new Set();
+        this.event = (listener) => {
+            this.listeners.add(listener);
+            return new MockDisposable(() => this.listeners.delete(listener));
+        };
+    }
+
+    fire(data) {
+        for (const listener of [...this.listeners]) {
+            listener(data);
+        }
+    }
+}
+
+const didChangeTextDocument = new MockEventEmitter();
+const didCloseTextDocument = new MockEventEmitter();
+const registerProvider = () => new MockDisposable();
+
 // Mock vscode module
 const vscodeMock = {
     Range: MockRange,
@@ -140,6 +172,25 @@ const vscodeMock = {
     DocumentSymbol: MockDocumentSymbol,
     TextEdit: MockTextEdit,
     WorkspaceEdit: MockWorkspaceEdit,
+    Disposable: MockDisposable,
+    EventEmitter: MockEventEmitter,
+
+    languages: {
+        registerDefinitionProvider: registerProvider,
+        registerReferenceProvider: registerProvider,
+        registerDocumentSymbolProvider: registerProvider,
+        registerHoverProvider: registerProvider,
+        registerRenameProvider: registerProvider,
+        registerDocumentHighlightProvider: registerProvider,
+    },
+
+    workspace: {
+        onDidChangeTextDocument: didChangeTextDocument.event,
+        onDidCloseTextDocument: didCloseTextDocument.event,
+    },
+
+    // Lets tests fire workspace events.
+    mockEvents: { didChangeTextDocument, didCloseTextDocument },
 
     Uri: {
         file: (fsPath) => ({

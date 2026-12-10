@@ -63,7 +63,8 @@ export function activate(context: vscode.ExtensionContext) {
     // Clear cache when documents are changed or closed
     context.subscriptions.push(
         vscode.workspace.onDidChangeTextDocument((event) => {
-            if (event.document.languageId === LLVM_IR_LANGUAGE_ID) {
+            // Dirty-state changes, such as a save, fire this event without content changes.
+            if (event.document.languageId === LLVM_IR_LANGUAGE_ID && event.contentChanges.length > 0) {
                 clearCache(event.document.uri);
             }
         })
