@@ -91,25 +91,30 @@ const METADATA_NAME_PATTERN = '!(?:[a-zA-Z_][a-zA-Z0-9_.]*|[0-9]+)';
 const ATTRIBUTE_GROUP_PATTERN = '#[0-9]+';
 const COMDAT_NAME_PATTERN = '\\$(?:[-a-zA-Z$._][-a-zA-Z$._0-9]*|"[^"]+")';
 
-function localRegex(flags = ''): RegExp {
-    return new RegExp(LOCAL_NAME_PATTERN, flags);
-}
+// Definition patterns, matched against a whole line.
+const TYPE_DEFINITION_REGEX = new RegExp(`^\\s*(${LOCAL_NAME_PATTERN})\\s*=\\s*type\\b`);
+const GLOBAL_DEFINITION_REGEX = new RegExp(`^\\s*(${GLOBAL_NAME_PATTERN})\\s*=`);
+const ALIAS_DEFINITION_REGEX = new RegExp(`^\\s*(${GLOBAL_NAME_PATTERN})\\s*=.*\\balias\\b`);
+const IFUNC_DEFINITION_REGEX = new RegExp(`^\\s*(${GLOBAL_NAME_PATTERN})\\s*=.*\\bifunc\\b`);
+const FUNCTION_DEFINITION_REGEX = new RegExp(`^\\s*define\\s+.*?(${GLOBAL_NAME_PATTERN})\\s*\\(`);
+const FUNCTION_DECLARATION_REGEX = new RegExp(`^\\s*declare\\s+.*?(${GLOBAL_NAME_PATTERN})\\s*\\(`);
+const LOCAL_DEFINITION_REGEX = new RegExp(`^\\s*(${LOCAL_NAME_PATTERN})\\s*=`);
+const LABEL_DEFINITION_REGEX = new RegExp(`^(\\s*)(${LABEL_NAME_PATTERN}):\\s*(;.*)?$`);
+const LABEL_PREFIX_REGEX = new RegExp(`^(\\s*)(${LABEL_NAME_PATTERN}):`);
+const METADATA_DEFINITION_REGEX = new RegExp(`^\\s*(${METADATA_NAME_PATTERN})\\s*=`);
+const ATTRIBUTE_GROUP_DEFINITION_REGEX = new RegExp(`^\\s*attributes\\s+(${ATTRIBUTE_GROUP_PATTERN})\\s*=`);
+const COMDAT_DEFINITION_REGEX = new RegExp(`^\\s*(${COMDAT_NAME_PATTERN})\\s*=\\s*comdat\\b`);
 
-function globalRegex(flags = ''): RegExp {
-    return new RegExp(GLOBAL_NAME_PATTERN, flags);
-}
-
-function metadataRegex(flags = ''): RegExp {
-    return new RegExp(`${METADATA_NAME_PATTERN}(?![a-zA-Z0-9_.])`, flags);
-}
-
-function attributeGroupRegex(flags = ''): RegExp {
-    return new RegExp(ATTRIBUTE_GROUP_PATTERN, flags);
-}
-
-function comdatRegex(flags = ''): RegExp {
-    return new RegExp(COMDAT_NAME_PATTERN, flags);
-}
+// Token patterns. These are global regexes with shared lastIndex state: reset it
+// before every scan and never nest two scans that use the same instance.
+const GLOBAL_TOKEN_REGEX = new RegExp(GLOBAL_NAME_PATTERN, 'g');
+const LOCAL_TOKEN_REGEX = new RegExp(LOCAL_NAME_PATTERN, 'g');
+const PARAMETER_NAME_REGEX = new RegExp(LOCAL_NAME_PATTERN, 'g');
+const LABEL_REFERENCE_REGEX = new RegExp(`\\blabel\\s+%(${LABEL_NAME_PATTERN})`, 'g');
+const METADATA_TOKEN_REGEX = new RegExp(`${METADATA_NAME_PATTERN}(?![a-zA-Z0-9_.])`, 'g');
+const ATTRIBUTE_GROUP_TOKEN_REGEX = new RegExp(ATTRIBUTE_GROUP_PATTERN, 'g');
+const COMDAT_TOKEN_REGEX = new RegExp(COMDAT_NAME_PATTERN, 'g');
+const COMDAT_REFERENCE_REGEX = new RegExp(`comdat\\s*\\((${COMDAT_NAME_PATTERN})\\)`, 'g');
 
 /**
  * Get the symbol key for lookups (combines kind, name, and optionally function scope)
@@ -314,7 +319,7 @@ export function parseDocument(
         }
 
         // Function definition start: define ... @name(...) ... {
-        const funcMatch = line.match(new RegExp(`^\\s*define\\s+.*?(${GLOBAL_NAME_PATTERN})\\s*\\(`));
+        const funcMatch = FUNCTION_DEFINITION_REGEX.exec(line);
         if (funcMatch && currentFunction === null) {
             currentFunction = funcMatch[1];
             functionStartLine = lineNum;
@@ -379,7 +384,7 @@ function parseDefinitions(
     functionScopes: FunctionScope[]
 ): void {
     // Named type definition: %typename = type ...
-    const typeMatch = line.match(new RegExp(`^\\s*(${LOCAL_NAME_PATTERN})\\s*=\\s*type\\b`));
+    const typeMatch = TYPE_DEFINITION_REGEX.exec(line);
     if (typeMatch) {
         const name = typeMatch[1];
         const startCol = line.indexOf(name);
@@ -395,7 +400,7 @@ function parseDefinitions(
     }
 
     // Global variable definition: @name = ...
-    const globalVarMatch = line.match(new RegExp(`^\\s*(${GLOBAL_NAME_PATTERN})\\s*=`));
+    const globalVarMatch = GLOBAL_DEFINITION_REGEX.exec(line);
     if (globalVarMatch && !line.includes(' alias ') && !line.includes(' ifunc ') && !line.match(/^\s*define\b/)) {
         const name = globalVarMatch[1];
         const startCol = line.indexOf(name);
@@ -410,7 +415,7 @@ function parseDefinitions(
     }
 
     // Alias definition: @name = ... alias ...
-    const aliasMatch = line.match(new RegExp(`^\\s*(${GLOBAL_NAME_PATTERN})\\s*=.*\\balias\\b`));
+    const aliasMatch = ALIAS_DEFINITION_REGEX.exec(line);
     if (aliasMatch) {
         const name = aliasMatch[1];
         const startCol = line.indexOf(name);
@@ -425,7 +430,7 @@ function parseDefinitions(
     }
 
     // IFUNC definition: @name = ... ifunc ...
-    const ifuncMatch = line.match(new RegExp(`^\\s*(${GLOBAL_NAME_PATTERN})\\s*=.*\\bifunc\\b`));
+    const ifuncMatch = IFUNC_DEFINITION_REGEX.exec(line);
     if (ifuncMatch) {
         const name = ifuncMatch[1];
         const startCol = line.indexOf(name);
@@ -440,7 +445,7 @@ function parseDefinitions(
     }
 
     // Function definition: define ... @name(...)
-    const funcDefMatch = line.match(new RegExp(`^\\s*define\\s+.*?(${GLOBAL_NAME_PATTERN})\\s*\\(`));
+    const funcDefMatch = FUNCTION_DEFINITION_REGEX.exec(line);
     if (funcDefMatch) {
         const name = funcDefMatch[1];
         const startCol = line.indexOf(name);
@@ -470,7 +475,7 @@ function parseDefinitions(
     }
 
     // Function declaration: declare ... @name(...)
-    const funcDeclMatch = line.match(new RegExp(`^\\s*declare\\s+.*?(${GLOBAL_NAME_PATTERN})\\s*\\(`));
+    const funcDeclMatch = FUNCTION_DECLARATION_REGEX.exec(line);
     if (funcDeclMatch) {
         const name = funcDeclMatch[1];
         const startCol = line.indexOf(name);
@@ -487,7 +492,7 @@ function parseDefinitions(
 
     // Local value definition: %name = ... (must be inside a function)
     if (currentFunction) {
-        const localMatch = line.match(new RegExp(`^\\s*(${LOCAL_NAME_PATTERN})\\s*=`));
+        const localMatch = LOCAL_DEFINITION_REGEX.exec(line);
         if (localMatch && !typeMatch) {  // Exclude type definitions
             const name = localMatch[1];
             const startCol = line.indexOf(name);
@@ -503,7 +508,7 @@ function parseDefinitions(
         }
 
         // Label definition: labelname: (must be inside a function)
-        const labelMatch = line.match(new RegExp(`^(\\s*)(${LABEL_NAME_PATTERN}):\\s*(;.*)?$`));
+        const labelMatch = LABEL_DEFINITION_REGEX.exec(line);
         if (labelMatch) {
             const indent = labelMatch[1].length;
             const name = labelMatch[2];
@@ -520,7 +525,7 @@ function parseDefinitions(
     }
 
     // Metadata definition: !name = ... or !0 = ...
-    const metadataMatch = line.match(new RegExp(`^\\s*(${METADATA_NAME_PATTERN})\\s*=`));
+    const metadataMatch = METADATA_DEFINITION_REGEX.exec(line);
     if (metadataMatch) {
         const name = metadataMatch[1];
         const startCol = line.indexOf(name);
@@ -535,7 +540,7 @@ function parseDefinitions(
     }
 
     // Attribute group definition: attributes #0 = { ... }
-    const attrMatch = line.match(new RegExp(`^\\s*attributes\\s+(${ATTRIBUTE_GROUP_PATTERN})\\s*=`));
+    const attrMatch = ATTRIBUTE_GROUP_DEFINITION_REGEX.exec(line);
     if (attrMatch) {
         const name = attrMatch[1];
         const startCol = line.indexOf(name);
@@ -550,7 +555,7 @@ function parseDefinitions(
     }
 
     // Comdat definition: $name = comdat ...
-    const comdatMatch = line.match(new RegExp(`^\\s*(${COMDAT_NAME_PATTERN})\\s*=\\s*comdat\\b`));
+    const comdatMatch = COMDAT_DEFINITION_REGEX.exec(line);
     if (comdatMatch) {
         const name = comdatMatch[1];
         const startCol = line.indexOf(name);
@@ -653,7 +658,8 @@ function splitTopLevelParameters(paramsStr: string): { text: string; start: numb
 }
 
 function getParameterNameMatch(parameter: string): RegExpExecArray | null {
-    const regex = localRegex('g');
+    const regex = PARAMETER_NAME_REGEX;
+    regex.lastIndex = 0;
     let match: RegExpExecArray | null;
     let lastMatch: RegExpExecArray | null = null;
 
@@ -682,7 +688,8 @@ function parseReferences(
     const codePart = getReferenceCode(line);
 
     // Global references: @name, @"name", @0
-    const globalRefRegex = globalRegex('g');
+    const globalRefRegex = GLOBAL_TOKEN_REGEX;
+    globalRefRegex.lastIndex = 0;
     let match;
     while ((match = globalRefRegex.exec(codePart)) !== null) {
         const fullName = match[0];
@@ -694,7 +701,8 @@ function parseReferences(
     }
 
     // Local references: %name, %"name", %0
-    const localRefRegex = localRegex('g');
+    const localRefRegex = LOCAL_TOKEN_REGEX;
+    localRefRegex.lastIndex = 0;
     while ((match = localRefRegex.exec(codePart)) !== null) {
         const fullName = match[0];
         addReference(references, referencesByKey, {
@@ -706,7 +714,8 @@ function parseReferences(
     }
 
     // Label references in branch instructions: label %labelname or br ... label %name
-    const labelRefRegex = new RegExp(`\\blabel\\s+%(${LABEL_NAME_PATTERN})`, 'g');
+    const labelRefRegex = LABEL_REFERENCE_REGEX;
+    labelRefRegex.lastIndex = 0;
     while ((match = labelRefRegex.exec(codePart)) !== null) {
         const labelName = match[1];
         const fullMatch = match[0];
@@ -720,7 +729,8 @@ function parseReferences(
     }
 
     // Metadata references: !name, !0
-    const metadataRefRegex = metadataRegex('g');
+    const metadataRefRegex = METADATA_TOKEN_REGEX;
+    metadataRefRegex.lastIndex = 0;
     while ((match = metadataRefRegex.exec(codePart)) !== null) {
         // Skip if it's a definition (has = after it)
         const afterMatch = codePart.substring(match.index + match[0].length).trim();
@@ -735,7 +745,8 @@ function parseReferences(
     }
 
     // Attribute group references: #0
-    const attrRegex = attributeGroupRegex('g');
+    const attrRegex = ATTRIBUTE_GROUP_TOKEN_REGEX;
+    attrRegex.lastIndex = 0;
     while ((match = attrRegex.exec(codePart)) !== null) {
         const fullName = match[0];
         addReference(references, referencesByKey, {
@@ -746,7 +757,8 @@ function parseReferences(
     }
 
     // Comdat references: comdat($name)
-    const comdatRefRegex = new RegExp(`comdat\\s*\\((${COMDAT_NAME_PATTERN})\\)`, 'g');
+    const comdatRefRegex = COMDAT_REFERENCE_REGEX;
+    comdatRefRegex.lastIndex = 0;
     while ((match = comdatRefRegex.exec(codePart)) !== null) {
         const name = match[1];
         const nameStart = match.index + match[0].indexOf(name);
@@ -828,7 +840,7 @@ export function getRawSymbolAtPosition(
     const col = position.character;
 
     // Check for global identifier
-    const globalMatch = matchAtPosition(codePart, col, globalRegex('g'));
+    const globalMatch = matchAtPosition(codePart, col, GLOBAL_TOKEN_REGEX);
     if (globalMatch) {
         return {
             name: globalMatch.match[0],
@@ -838,7 +850,7 @@ export function getRawSymbolAtPosition(
     }
 
     // Check for local identifier or type
-    const localMatch = matchAtPosition(codePart, col, localRegex('g'));
+    const localMatch = matchAtPosition(codePart, col, LOCAL_TOKEN_REGEX);
     if (localMatch) {
         const name = localMatch.match[0];
         return {
@@ -849,7 +861,7 @@ export function getRawSymbolAtPosition(
     }
 
     // Check for label (without prefix, at start of line)
-    const labelDefMatch = line.match(new RegExp(`^(\\s*)(${LABEL_NAME_PATTERN}):`));
+    const labelDefMatch = LABEL_PREFIX_REGEX.exec(line);
     if (labelDefMatch) {
         const indent = labelDefMatch[1].length;
         const name = labelDefMatch[2];
@@ -863,7 +875,7 @@ export function getRawSymbolAtPosition(
     }
 
     // Check for metadata
-    const metadataMatch = matchAtPosition(codePart, col, metadataRegex('g'));
+    const metadataMatch = matchAtPosition(codePart, col, METADATA_TOKEN_REGEX);
     if (metadataMatch) {
         return {
             name: metadataMatch.match[0],
@@ -873,7 +885,7 @@ export function getRawSymbolAtPosition(
     }
 
     // Check for attribute group
-    const attrMatch = matchAtPosition(codePart, col, attributeGroupRegex('g'));
+    const attrMatch = matchAtPosition(codePart, col, ATTRIBUTE_GROUP_TOKEN_REGEX);
     if (attrMatch) {
         return {
             name: attrMatch.match[0],
@@ -883,7 +895,7 @@ export function getRawSymbolAtPosition(
     }
 
     // Check for comdat
-    const comdatMatch = matchAtPosition(codePart, col, comdatRegex('g'));
+    const comdatMatch = matchAtPosition(codePart, col, COMDAT_TOKEN_REGEX);
     if (comdatMatch) {
         return {
             name: comdatMatch.match[0],
@@ -984,6 +996,7 @@ function matchAtPosition(
     col: number,
     regex: RegExp
 ): { match: RegExpExecArray; start: number; end: number } | null {
+    regex.lastIndex = 0;
     let match;
     while ((match = regex.exec(line)) !== null) {
         const start = match.index;
