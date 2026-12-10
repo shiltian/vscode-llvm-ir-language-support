@@ -21,19 +21,16 @@ export class LLVMIRDocumentSymbolProvider implements vscode.DocumentSymbolProvid
         const metadata: SymbolDefinition[] = [];
         const attributes: SymbolDefinition[] = [];
 
-        const seenDefinitions = new Set<string>();
+        // A function's definition is stored under both its function and global keys.
+        const seenFunctions = new Set<SymbolDefinition>();
 
         for (const def of parsed.definitions.values()) {
-            const definitionLocationKey =
-                `${def.kind}:${def.name}:${def.selectionRange.start.line}:${def.selectionRange.start.character}`;
-            if (seenDefinitions.has(definitionLocationKey)) {
-                continue;
-            }
-            seenDefinitions.add(definitionLocationKey);
-
             switch (def.kind) {
                 case SymbolKind.Function:
-                    functions.push(def);
+                    if (!seenFunctions.has(def)) {
+                        seenFunctions.add(def);
+                        functions.push(def);
+                    }
                     break;
                 case SymbolKind.GlobalValue:
                     // Skip if it's also registered as a function
@@ -46,7 +43,7 @@ export class LLVMIRDocumentSymbolProvider implements vscode.DocumentSymbolProvid
                     break;
                 case SymbolKind.Metadata:
                     // Only include named metadata, not numbered
-                    if (!def.name.match(/^![0-9]+$/)) {
+                    if (!/^![0-9]/.test(def.name)) {
                         metadata.push(def);
                     }
                     break;
