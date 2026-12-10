@@ -266,6 +266,46 @@ declare void @use(ptr)`);
         assert.deepStrictEqual(rangeTexts(doc, (edits as any).get(doc.uri)), ['0:77:b', '13:39:b', '3:29:b', '6:0:b']);
     });
 
+    it('should keep type references apart from locals with the same name', () => {
+        const doc = createMockDocument(`%0 = type { i32 }
+%T = type { i32 }
+define i32 @f(ptr %p) {
+entry:
+  %0 = load %0, ptr %p
+  %1 = extractvalue %0 %0, 0
+  ret i32 %1
+}
+define void @g(ptr %T) {
+entry:
+  %0 = alloca %0
+  %1 = load %0, ptr %0
+  %v = load %T, ptr %T
+  %w = getelementptr inbounds %T, ptr %T, i64 0, i32 0
+  call void @use(%0 %1, ptr byval(%T) %T)
+  ret void
+}
+declare void @use(%0, ptr)`);
+        const type0 = ['0:0:%0', '10:14:%0', '11:12:%0', '14:17:%0', '17:18:%0', '4:12:%0', '5:20:%0'];
+        const typeT = ['12:12:%T', '13:30:%T', '14:34:%T', '1:0:%T'];
+        const paramT = ['12:20:%T', '13:38:%T', '14:38:%T', '8:19:%T'];
+
+        for (const [line, character] of [[0, 1], [4, 13], [5, 21], [10, 15], [14, 18], [17, 19]]) {
+            assert.deepStrictEqual(referenceTexts(doc, line, character), type0, `Type %0 from ${line}:${character}`);
+            assert.strictEqual(definitionText(doc, line, character), '0:0:%0');
+        }
+        assert.deepStrictEqual(referenceTexts(doc, 5, 24), ['4:2:%0', '5:23:%0'], 'Local %0 in @f');
+        assert.strictEqual(definitionText(doc, 5, 24), '4:2:%0');
+        assert.deepStrictEqual(referenceTexts(doc, 11, 21), ['10:2:%0', '11:20:%0'], 'Local %0 in @g');
+        assert.strictEqual(definitionText(doc, 11, 21), '10:2:%0');
+
+        for (const [line, character] of [[1, 1], [12, 13], [13, 31], [14, 35]]) {
+            assert.deepStrictEqual(referenceTexts(doc, line, character), typeT, `Type %T from ${line}:${character}`);
+        }
+        for (const [line, character] of [[8, 20], [12, 21], [13, 39], [14, 39]]) {
+            assert.deepStrictEqual(referenceTexts(doc, line, character), paramT, `Parameter %T from ${line}:${character}`);
+        }
+    });
+
     it('should only highlight numbered metadata uses', () => {
         const doc = createMockDocument(`define void @test(ptr %p) !custom !5 {
   %v = load i32, ptr %p, align 4, !my.kind !6

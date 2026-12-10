@@ -146,14 +146,11 @@ function addReference(
     referencesByKey: Map<string, SymbolReference[]>,
     reference: SymbolReference
 ): void {
-    const unscopedKey = getSymbolKey(reference.kind, reference.name);
-    addReferenceToIndex(referencesByKey, unscopedKey, reference);
-
-    if (reference.functionName &&
-        (reference.kind === SymbolKind.LocalValue || reference.kind === SymbolKind.Label)) {
-        const scopedKey = getSymbolKey(reference.kind, reference.name, reference.functionName);
-        addReferenceToIndex(referencesByKey, scopedKey, reference);
-    }
+    addReferenceToIndex(
+        referencesByKey,
+        getSymbolKey(reference.kind, reference.name, reference.functionName),
+        reference
+    );
 }
 
 function addReferenceToIndex(
@@ -188,10 +185,16 @@ function buildFunctionNameByLine(
 const CHAR_CARRIAGE_RETURN = 13;
 const CHAR_EXCLAMATION = 33;
 const CHAR_QUOTE = 34;
+const CHAR_HASH = 35;
 const CHAR_DOLLAR = 36;
 const CHAR_PERCENT = 37;
+const CHAR_OPEN_PAREN = 40;
+const CHAR_STAR = 42;
+const CHAR_COMMA = 44;
 const CHAR_SEMICOLON = 59;
+const CHAR_LESS_THAN = 60;
 const CHAR_EQUALS = 61;
+const CHAR_GREATER_THAN = 62;
 const CHAR_AT = 64;
 const CHAR_LOWER_A = 97;
 const CHAR_LOWER_D = 100;
@@ -229,6 +232,107 @@ function firstNonWhitespace(line: string, start = 0): number {
         }
     }
     return -1;
+}
+
+function isNameChar(char: number): boolean {
+    return (char >= 48 && char <= 57) || (char >= 65 && char <= 90) || (char >= 97 && char <= 122) ||
+        char === 36 || char === 45 || char === 46 || char === 95;
+}
+
+/** Keywords that are directly followed by a type. */
+const TYPE_PRECEDING_KEYWORDS = new Set([
+    'alloca', 'atomic', 'getelementptr', 'inbounds', 'landingpad', 'load', 'nusw', 'nuw', 'phi', 'volatile', 'x',
+]);
+const VALUE_KEYWORD_REGEX = /^(?:zeroinitializer|undef|poison|null|none|true|false|c")/;
+
+/**
+ * Whether the `%name` token at `start..end` of `code` sits where LLVM IR expects a
+ * type rather than a value. Only needed when the name alone is not conclusive.
+ */
+function isTypePosition(code: string, start: number, end: number): boolean {
+    const next = firstNonWhitespace(code, end);
+    const nextChar = next < 0 ? 0 : code.charCodeAt(next);
+    // A type is followed by its value, or by `*` when it is pointed to.
+    if (nextChar === CHAR_STAR || nextChar === CHAR_PERCENT || nextChar === CHAR_AT ||
+        nextChar === CHAR_OPEN_BRACE || VALUE_KEYWORD_REGEX.test(code.substring(next, next + 15))) {
+        return true;
+    }
+
+    let previous = start - 1;
+    while (previous >= 0 && isWhitespace(code.charCodeAt(previous))) {
+        previous--;
+    }
+    if (previous < 0) {
+        return false;
+    }
+    const previousChar = code.charCodeAt(previous);
+    // Call arguments, attribute arguments such as byval(...), struct and vector types.
+    if (previousChar === CHAR_OPEN_PAREN || previousChar === CHAR_OPEN_BRACE || previousChar === CHAR_LESS_THAN) {
+        return true;
+    }
+    // The last element of a struct type: { i32, %T }.
+    if (previousChar === CHAR_COMMA) {
+        return nextChar === CHAR_CLOSE_BRACE || nextChar === CHAR_GREATER_THAN;
+    }
+    if (!isNameChar(previousChar)) {
+        return false;
+    }
+    let wordStart = previous;
+    while (wordStart > 0 && isNameChar(code.charCodeAt(wordStart - 1))) {
+        wordStart--;
+    }
+    const beforeWord = wordStart > 0 ? code.charCodeAt(wordStart - 1) : 0;
+    if (beforeWord === CHAR_PERCENT || beforeWord === CHAR_AT || beforeWord === CHAR_EXCLAMATION ||
+        beforeWord === CHAR_HASH || beforeWord === CHAR_DOLLAR || beforeWord === CHAR_QUOTE) {
+        return false;
+    }
+    return TYPE_PRECEDING_KEYWORDS.has(code.substring(wordStart, previous + 1));
+}
+
+function isLocalName(definitions: Map<string, SymbolDefinition>, name: string, functionName: string): boolean {
+    return definitions.has(getSymbolKey(SymbolKind.LocalValue, name, functionName)) ||
+        definitions.has(getSymbolKey(SymbolKind.Label, name.substring(1), functionName));
+}
+
+/**
+ * Whether a `%name` token refers to a named type rather than a local value. Types and
+ * values have separate namespaces, so `%0` can be both a numbered type and a local.
+ */
+function isTypeReference(
+    definitions: Map<string, SymbolDefinition>,
+    name: string,
+    functionName: string | undefined,
+    code: string,
+    start: number,
+    end: number
+): boolean {
+    if (!functionName) {
+        return true;
+    }
+    // Every named type is defined in the module, so any other name is a local.
+    if (!definitions.has(getSymbolKey(SymbolKind.NamedType, name))) {
+        return false;
+    }
+    return isTypePosition(code, start, end) || !isLocalName(definitions, name, functionName);
+}
+
+/**
+ * Index the `%name` tokens inside functions that name a type outside a type position.
+ * They are types unless the function has a local of the same name, and a local can be
+ * defined after its uses, so this runs after everything is parsed.
+ */
+function indexTypeOrLocalReferences(
+    references: SymbolReference[],
+    definitions: Map<string, SymbolDefinition>,
+    referencesByKey: Map<string, SymbolReference[]>
+): void {
+    for (const reference of references) {
+        if (!isLocalName(definitions, reference.name, reference.functionName as string)) {
+            reference.kind = SymbolKind.NamedType;
+            reference.functionName = undefined;
+        }
+        addReference(referencesByKey, reference);
+    }
 }
 
 /**
@@ -346,6 +450,8 @@ export function parseDocument(
 
     const definitions = new Map<string, SymbolDefinition>();
     const referencesByKey = new Map<string, SymbolReference[]>();
+    const typeOrLocalReferences: SymbolReference[] = [];
+    const typeNames = new Set<string>();
     const functionScopes: FunctionScope[] = [];
     const lines: string[] = new Array(document.lineCount);
     for (let lineNum = 0; lineNum < lines.length; lineNum++) {
@@ -388,6 +494,13 @@ export function parseDocument(
             bodyStarted = false;
         } else if (currentFunction !== null && isModuleLevelLine(line, first)) {
             closeFunction(lineNum - 1);
+        }
+
+        if (currentFunction === null && line.charCodeAt(first) === CHAR_PERCENT) {
+            const typeMatch = TYPE_DEFINITION_REGEX.exec(line);
+            if (typeMatch) {
+                typeNames.add(typeMatch[1]);
+            }
         }
 
         // Track braces for function body. The header can span several lines and contain
@@ -434,8 +547,10 @@ export function parseDocument(
         parseDefinitions(line, lineNum, first, definitions, currentFunction, scopeByName);
 
         // Parse references
-        parseReferences(line, lineNum, referencesByKey, currentFunction);
+        parseReferences(line, lineNum, referencesByKey, typeNames, typeOrLocalReferences, currentFunction);
     }
+
+    indexTypeOrLocalReferences(typeOrLocalReferences, definitions, referencesByKey);
 
     const parsed = { definitions, referencesByKey, functionScopes, functionNameByLine };
     documentCache.delete(cacheKey);
@@ -706,6 +821,8 @@ function parseReferences(
     line: string,
     lineNum: number,
     referencesByKey: Map<string, SymbolReference[]>,
+    typeNames: Set<string>,
+    typeOrLocalReferences: SymbolReference[],
     currentFunction: string | null
 ): void {
     const codePart = getReferenceCode(line);
@@ -725,7 +842,8 @@ function parseReferences(
         }
     }
 
-    // Local references: %name, %"name", %0. Labels are referenced the same way.
+    // Local and type references: %name, %"name", %0. Labels are referenced the same
+    // way. Outside functions there are no locals.
     if (codePart.indexOf('%') >= 0) {
         const blockAddressLabels = indexBlockAddressLabels(codePart, lineNum, referencesByKey);
         const localRefRegex = LOCAL_TOKEN_REGEX;
@@ -735,12 +853,27 @@ function parseReferences(
                 continue;
             }
             const fullName = match[0];
-            addReference(referencesByKey, {
-                name: fullName,
-                kind: SymbolKind.LocalValue,
-                range: new vscode.Range(lineNum, match.index, lineNum, match.index + fullName.length),
-                functionName: currentFunction || undefined,
-            });
+            const end = match.index + fullName.length;
+            const range = new vscode.Range(lineNum, match.index, lineNum, end);
+            if (!currentFunction) {
+                addReference(referencesByKey, { name: fullName, kind: SymbolKind.NamedType, range });
+            } else if (!typeNames.has(fullName)) {
+                addReference(referencesByKey, {
+                    name: fullName,
+                    kind: SymbolKind.LocalValue,
+                    range,
+                    functionName: currentFunction,
+                });
+            } else if (isTypePosition(codePart, match.index, end)) {
+                addReference(referencesByKey, { name: fullName, kind: SymbolKind.NamedType, range });
+            } else {
+                typeOrLocalReferences.push({
+                    name: fullName,
+                    kind: SymbolKind.LocalValue,
+                    range,
+                    functionName: currentFunction,
+                });
+            }
         }
     }
 
@@ -869,7 +1002,8 @@ export function getSymbolAtPosition(
 }
 
 /**
- * Attach the function that a local or label belongs to.
+ * Attach the function that a local or label belongs to, and tell named types apart from
+ * locals.
  */
 function scopeSymbol(
     document: vscode.TextDocument,
@@ -880,13 +1014,18 @@ function scopeSymbol(
         return symbol;
     }
 
-    const { start } = symbol.range;
+    const { start, end } = symbol.range;
     if (symbol.kind === SymbolKind.LocalValue) {
         const code = getReferenceCode(getLineText(document, start.line));
         const blockAddressFunction = getBlockAddressFunction(code, start.character);
         if (blockAddressFunction) {
             return { ...symbol, functionName: blockAddressFunction };
         }
+        const functionName = getFunctionAtPosition(parsed, start);
+        if (isTypeReference(parsed.definitions, symbol.name, functionName, code, start.character, end.character)) {
+            return { ...symbol, kind: SymbolKind.NamedType };
+        }
+        return { ...symbol, functionName };
     }
     return { ...symbol, functionName: getFunctionAtPosition(parsed, start) };
 }
@@ -1003,11 +1142,18 @@ export function resolveSymbol(
 
     // For local values and labels, look up with function scope
     if ((kind === SymbolKind.LocalValue || kind === SymbolKind.Label) && functionName) {
-        const scopedKey = getSymbolKey(kind, name, functionName);
-        const definition = definitions.get(scopedKey);
-        if (definition) {
+        const definition = definitions.get(getSymbolKey(kind, name, functionName));
+        if (definition || kind === SymbolKind.Label) {
             return { definition, actualName: name, actualKind: kind };
         }
+
+        // Labels are defined without the % prefix
+        const labelName = name.substring(1);
+        const label = definitions.get(getSymbolKey(SymbolKind.Label, labelName, functionName));
+        if (label) {
+            return { definition: label, actualName: labelName, actualKind: SymbolKind.Label };
+        }
+        return { definition: undefined, actualName: name, actualKind: kind };
     }
 
     // Try exact match first
@@ -1016,21 +1162,11 @@ export function resolveSymbol(
         return { definition, actualName: name, actualKind: kind };
     }
 
-    // If it's a LocalValue starting with %, try alternatives
-    if (kind === SymbolKind.LocalValue && name.startsWith('%')) {
-        // Try NamedType
+    // Outside functions, %name can only be a type
+    if (kind === SymbolKind.LocalValue) {
         definition = definitions.get(getSymbolKey(SymbolKind.NamedType, name));
         if (definition) {
             return { definition, actualName: name, actualKind: SymbolKind.NamedType };
-        }
-
-        // Try Label (labels are defined without % prefix)
-        if (functionName) {
-            const labelName = name.substring(1);
-            definition = definitions.get(getSymbolKey(SymbolKind.Label, labelName, functionName));
-            if (definition) {
-                return { definition, actualName: labelName, actualKind: SymbolKind.Label };
-            }
         }
     }
 
@@ -1063,6 +1199,10 @@ export function getReferencesForSymbol(
 
     if (resolved.actualKind === SymbolKind.Label && symbol.functionName) {
         return indexed(getSymbolKey(SymbolKind.LocalValue, `%${resolved.actualName}`, symbol.functionName));
+    }
+
+    if (resolved.actualKind === SymbolKind.NamedType) {
+        return indexed(getSymbolKey(SymbolKind.NamedType, symbol.name));
     }
 
     return indexed(getSymbolKey(symbol.kind, symbol.name));
