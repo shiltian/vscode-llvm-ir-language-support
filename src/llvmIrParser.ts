@@ -355,6 +355,12 @@ export function parseDocument(
     }
 
     const functionNameByLine = buildFunctionNameByLine(lines.length, functionScopes);
+    const scopeByName = new Map<string, FunctionScope>();
+    for (const scope of functionScopes) {
+        if (!scopeByName.has(scope.name)) {
+            scopeByName.set(scope.name, scope);
+        }
+    }
 
     // Second pass: parse definitions and references with function scope awareness
     currentFunction = null;
@@ -374,7 +380,7 @@ export function parseDocument(
         }
 
         // Parse definitions
-        parseDefinitions(line, lineNum, first, definitions, currentFunction, functionScopes);
+        parseDefinitions(line, lineNum, first, definitions, currentFunction, scopeByName);
 
         // Parse references
         parseReferences(line, lineNum, references, referencesByKey, currentFunction);
@@ -394,7 +400,7 @@ function parseDefinitions(
     first: number,
     definitions: Map<string, SymbolDefinition>,
     currentFunction: string | null,
-    functionScopes: FunctionScope[]
+    scopeByName: Map<string, FunctionScope>
 ): void {
     let match: RegExpExecArray | null;
 
@@ -440,7 +446,7 @@ function parseDefinitions(
 
         case CHAR_LOWER_D:
             if (line.startsWith('define', first) && (match = FUNCTION_DEFINITION_REGEX.exec(line))) {
-                parseFunctionDefinition(line, lineNum, match, definitions, functionScopes);
+                parseFunctionDefinition(line, lineNum, match, definitions, scopeByName);
             } else if (line.startsWith('declare', first) && (match = FUNCTION_DECLARATION_REGEX.exec(line))) {
                 const def = addLineDefinition(definitions, SymbolKind.Function, match[1], line, lineNum, line.trim());
                 definitions.set(getSymbolKey(SymbolKind.GlobalValue, def.name), def);
@@ -504,13 +510,13 @@ function parseFunctionDefinition(
     lineNum: number,
     match: RegExpExecArray,
     definitions: Map<string, SymbolDefinition>,
-    functionScopes: FunctionScope[]
+    scopeByName: Map<string, FunctionScope>
 ): void {
     const name = match[1];
     const startCol = line.indexOf(name);
 
     // Find the function's end line
-    const funcScope = functionScopes.find(s => s.name === name);
+    const funcScope = scopeByName.get(name);
     const funcEndLine = funcScope ? funcScope.endLine : lineNum;
 
     const def: SymbolDefinition = {
