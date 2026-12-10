@@ -407,6 +407,26 @@ define void @f.extra() comdat($f) {
         assert.throws(() => renameEdits(3, 1, 'h'), /Comdat \$h already exists/);
     });
 
+    it('should not find symbols inside quoted names', () => {
+        const doc = createMockDocument(`@"use %x" = global i32 0
+define void @"f(x"(i32 %"a, b", i32 %x) #0 {
+  %"y!0 #0" = add i32 %"a, b", %x, !custom !0
+  store i32 %"y!0 #0", ptr @"use %x"
+  ret void
+}
+attributes #0 = { nounwind }
+!0 = !{}`);
+
+        assert.deepStrictEqual(referenceTexts(doc, 2, 32), ['1:36:%x', '2:31:%x']);
+        assert.deepStrictEqual(referenceTexts(doc, 7, 1), ['2:43:!0', '7:0:!0']);
+        assert.deepStrictEqual(referenceTexts(doc, 6, 12), ['1:40:#0', '6:11:#0']);
+        assert.deepStrictEqual(referenceTexts(doc, 3, 30), ['0:0:@"use %x"', '3:27:@"use %x"']);
+        assert.strictEqual(definitionText(doc, 2, 24), '1:23:%"a, b"', 'A comma inside a quoted parameter name');
+
+        const edits = new LLVMIRRenameProvider().provideRenameEdits(doc, new vscodeMock.Position(2, 24), 'c d', activeToken);
+        assert.deepStrictEqual(rangeTexts(doc, (edits as any).get(doc.uri)), ['1:25:a, b', '2:24:a, b']);
+    });
+
     it('should only highlight numbered metadata uses', () => {
         const doc = createMockDocument(`define void @test(ptr %p) !custom !5 {
   %v = load i32, ptr %p, align 4, !my.kind !6

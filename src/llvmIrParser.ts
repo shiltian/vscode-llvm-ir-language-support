@@ -367,8 +367,9 @@ function findStringEnd(line: string, start: number): number {
 }
 
 /**
- * The code before any comment, with string literals blanked out. Quoted identifiers
- * (a sigil followed by a quote) are kept so that they can still be matched.
+ * The code before any comment, with string literals blanked out. Quoted names (a sigil
+ * followed by a quote) keep their quotes so that they still match as tokens, but what
+ * is inside is blanked out too, so take their text from the line with `tokenText`.
  */
 function getReferenceCode(line: string): string {
     let quote = line.indexOf('"');
@@ -382,7 +383,11 @@ function getReferenceCode(line: string): string {
     for (;;) {
         const end = findStringEnd(line, quote);
         const sigil = quote > 0 ? line.charCodeAt(quote - 1) : 0;
-        if (sigil !== CHAR_AT && sigil !== CHAR_PERCENT && sigil !== CHAR_DOLLAR) {
+        if (sigil === CHAR_AT || sigil === CHAR_PERCENT || sigil === CHAR_DOLLAR) {
+            const closingQuote = Math.max(end, quote + 1);
+            code += line.substring(copied, quote + 1) + ' '.repeat(closingQuote - quote - 1);
+            copied = closingQuote;
+        } else {
             code += line.substring(copied, quote) + ' '.repeat(end - quote + 1);
             copied = end + 1;
         }
@@ -398,6 +403,13 @@ function getReferenceCode(line: string): string {
             return copied === 0 ? line : code + line.substring(copied);
         }
     }
+}
+
+/**
+ * The text of a token found at `start` in the reference code of `line`.
+ */
+function tokenText(line: string, token: string, start: number): string {
+    return token.charCodeAt(1) === CHAR_QUOTE ? line.substring(start, start + token.length) : token;
 }
 
 /**
@@ -744,38 +756,34 @@ function parseParameters(
             continue;
         }
 
-        const offset = openParen + 1 + parameter.start;
         const match = getParameterNameMatch(parameter.text, first);
-        let name: string;
-        let start: number;
-        let end: number;
-        if (match) {
-            name = match[0];
-            start = offset + match.index;
-            end = start + name.length;
-            if (isDigit(name.charCodeAt(1))) {
-                nextNumber = Number(name.substring(1)) + 1;
-            }
-        } else {
-            name = `%${nextNumber++}`;
-            start = offset + first;
-            end = offset + parameter.text.trimEnd().length;
-        }
-
+        const start = openParen + 1 + parameter.start + (match ? match.index : first);
         let lineIndex = list.lineStarts.length - 1;
         while (list.lineStarts[lineIndex] > start) {
             lineIndex--;
         }
         const paramLine = lineNum + lineIndex;
-        const lineLength = lines[paramLine].length;
-        const lineStart = list.lineStarts[lineIndex];
+        const line = lines[paramLine];
+        const character = start - list.lineStarts[lineIndex];
+
+        let name: string;
+        let end: number;
+        if (match) {
+            name = tokenText(line, match[0], character);
+            end = character + name.length;
+            if (isDigit(name.charCodeAt(1))) {
+                nextNumber = Number(name.substring(1)) + 1;
+            }
+        } else {
+            name = `%${nextNumber++}`;
+            end = Math.min(character + parameter.text.trimEnd().length - first, line.length);
+        }
+
         const def: SymbolDefinition = {
             name,
             kind: SymbolKind.LocalValue,
-            range: new vscode.Range(paramLine, 0, paramLine, lineLength),
-            selectionRange: new vscode.Range(
-                paramLine, start - lineStart, paramLine, Math.min(end - lineStart, lineLength)
-            ),
+            range: new vscode.Range(paramLine, 0, paramLine, line.length),
+            selectionRange: new vscode.Range(paramLine, character, paramLine, end),
             detail: `parameter ${name}`,
             functionName,
         };
@@ -948,7 +956,7 @@ function parseReferences(
         const globalRefRegex = GLOBAL_TOKEN_REGEX;
         globalRefRegex.lastIndex = 0;
         while ((match = globalRefRegex.exec(codePart)) !== null) {
-            const fullName = match[0];
+            const fullName = tokenText(line, match[0], match.index);
             addReference(referencesByKey, {
                 name: fullName,
                 kind: SymbolKind.GlobalValue,
@@ -960,14 +968,14 @@ function parseReferences(
     // Local and type references: %name, %"name", %0. Labels are referenced the same
     // way. Outside functions there are no locals.
     if (codePart.indexOf('%') >= 0) {
-        const blockAddressLabels = indexBlockAddressLabels(codePart, lineNum, referencesByKey);
+        const blockAddressLabels = indexBlockAddressLabels(codePart, line, lineNum, referencesByKey);
         const localRefRegex = LOCAL_TOKEN_REGEX;
         localRefRegex.lastIndex = 0;
         while ((match = localRefRegex.exec(codePart)) !== null) {
             if (blockAddressLabels?.has(match.index)) {
                 continue;
             }
-            const fullName = match[0];
+            const fullName = tokenText(line, match[0], match.index);
             const end = match.index + fullName.length;
             const range = new vscode.Range(lineNum, match.index, lineNum, end);
             if (!currentFunction) {
@@ -1031,20 +1039,21 @@ function parseReferences(
         const comdatRefRegex = COMDAT_REFERENCE_REGEX;
         comdatRefRegex.lastIndex = 0;
         while ((match = comdatRefRegex.exec(codePart)) !== null) {
-            const name = match[1];
-            const nameStart = match.index + match[0].indexOf(name);
+            const nameStart = match.index + match[0].indexOf(match[1]);
+            const name = tokenText(line, match[1], nameStart);
             addReference(referencesByKey, {
                 name,
                 kind: SymbolKind.Comdat,
                 range: new vscode.Range(lineNum, nameStart, lineNum, nameStart + name.length),
             });
         }
-        indexImplicitComdat(codePart, lineNum, referencesByKey);
+        indexImplicitComdat(codePart, line, lineNum, referencesByKey);
     }
 }
 
 function indexImplicitComdat(
     code: string,
+    line: string,
     lineNum: number,
     referencesByKey: Map<string, SymbolReference[]>
 ): void {
@@ -1058,10 +1067,10 @@ function indexImplicitComdat(
     const definition = firstChar === CHAR_AT ? GLOBAL_DEFINITION_REGEX.exec(code)
         : firstChar === CHAR_LOWER_D ? FUNCTION_DEFINITION_REGEX.exec(code)
         : null;
-    const global = definition?.[1];
-    if (!global || isDigit(global.charCodeAt(1))) {
+    if (!definition || isDigit(definition[1].charCodeAt(1))) {
         return;
     }
+    const global = tokenText(line, definition[1], definition[0].lastIndexOf(definition[1]));
     addReference(referencesByKey, {
         name: '$' + global.substring(1),
         kind: SymbolKind.Comdat,
@@ -1076,6 +1085,7 @@ function indexImplicitComdat(
  */
 function indexBlockAddressLabels(
     code: string,
+    line: string,
     lineNum: number,
     referencesByKey: Map<string, SymbolReference[]>
 ): Set<number> | null {
@@ -1088,14 +1098,14 @@ function indexBlockAddressLabels(
     regex.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = regex.exec(code)) !== null) {
-        const name = match[2];
-        const start = match.index + match[0].length - name.length;
+        const start = match.index + match[0].length - match[2].length;
+        const name = tokenText(line, match[2], start);
         starts.add(start);
         addReference(referencesByKey, {
             name,
             kind: SymbolKind.LocalValue,
             range: new vscode.Range(lineNum, start, lineNum, start + name.length),
-            functionName: match[1],
+            functionName: tokenText(line, match[1], match.index + match[0].indexOf(match[1])),
         });
     }
     return starts;
@@ -1104,7 +1114,7 @@ function indexBlockAddressLabels(
 /**
  * The function named by the blockaddress whose label token starts at `start`.
  */
-function getBlockAddressFunction(code: string, start: number): string | undefined {
+function getBlockAddressFunction(code: string, line: string, start: number): string | undefined {
     const keyword = code.lastIndexOf('blockaddress', start);
     if (keyword < 0) {
         return undefined;
@@ -1113,7 +1123,10 @@ function getBlockAddressFunction(code: string, start: number): string | undefine
     const regex = BLOCKADDRESS_REGEX;
     regex.lastIndex = keyword;
     const match = regex.exec(code);
-    return match && match.index + match[0].length - match[2].length === start ? match[1] : undefined;
+    if (!match || match.index + match[0].length - match[2].length !== start) {
+        return undefined;
+    }
+    return tokenText(line, match[1], match.index + match[0].indexOf(match[1]));
 }
 
 /**
@@ -1160,8 +1173,9 @@ function scopeSymbol(
 
     const { start, end } = symbol.range;
     if (symbol.kind === SymbolKind.LocalValue) {
-        const code = getReferenceCode(getLineText(document, start.line));
-        const blockAddressFunction = getBlockAddressFunction(code, start.character);
+        const line = getLineText(document, start.line);
+        const code = getReferenceCode(line);
+        const blockAddressFunction = getBlockAddressFunction(code, line, start.character);
         if (blockAddressFunction) {
             return { ...symbol, functionName: blockAddressFunction };
         }
@@ -1210,7 +1224,7 @@ export function getRawSymbolAtPosition(
     const globalMatch = matchAtPosition(codePart, col, GLOBAL_TOKEN_REGEX);
     if (globalMatch) {
         return {
-            name: globalMatch.match[0],
+            name: tokenText(line, globalMatch.match[0], globalMatch.start),
             kind: SymbolKind.GlobalValue,
             range: new vscode.Range(position.line, globalMatch.start, position.line, globalMatch.end),
         };
@@ -1219,7 +1233,7 @@ export function getRawSymbolAtPosition(
     // Check for local identifier or type
     const localMatch = matchAtPosition(codePart, col, LOCAL_TOKEN_REGEX);
     if (localMatch) {
-        const name = localMatch.match[0];
+        const name = tokenText(line, localMatch.match[0], localMatch.start);
         return {
             name,
             kind: SymbolKind.LocalValue,
@@ -1265,7 +1279,7 @@ export function getRawSymbolAtPosition(
     const comdatMatch = matchAtPosition(codePart, col, COMDAT_TOKEN_REGEX);
     if (comdatMatch) {
         return {
-            name: comdatMatch.match[0],
+            name: tokenText(line, comdatMatch.match[0], comdatMatch.start),
             kind: SymbolKind.Comdat,
             range: new vscode.Range(position.line, comdatMatch.start, position.line, comdatMatch.end),
         };
