@@ -40,6 +40,8 @@ export interface SymbolReference {
     range: vscode.Range;
     // For local values and labels, the function they belong to
     functionName?: string;
+    // For a bare comdat keyword, which names the comdat of the global it is on
+    implicit?: boolean;
 }
 
 /**
@@ -122,6 +124,7 @@ const NUMBERED_METADATA_TOKEN_REGEX = /![0-9]+(?![-a-zA-Z$._0-9\\])/g;
 const ATTRIBUTE_GROUP_TOKEN_REGEX = new RegExp(ATTRIBUTE_GROUP_PATTERN, 'g');
 const COMDAT_TOKEN_REGEX = new RegExp(COMDAT_NAME_PATTERN, 'g');
 const COMDAT_REFERENCE_REGEX = new RegExp(`comdat\\s*\\((${COMDAT_NAME_PATTERN})\\)`, 'g');
+const IMPLICIT_COMDAT_REGEX = /(?<![-a-zA-Z$._0-9@%!#\\])comdat(?![-a-zA-Z$._0-9])(?!\s*\()/;
 const BLOCKADDRESS_REGEX = new RegExp(
     `\\bblockaddress\\s*\\(\\s*(${GLOBAL_NAME_PATTERN})\\s*,\\s*(${LOCAL_NAME_PATTERN})`,
     'g'
@@ -1022,7 +1025,8 @@ function parseReferences(
         }
     }
 
-    // Comdat references: comdat($name)
+    // Comdat references: comdat($name), or a bare comdat on a global or function, which
+    // puts it in the comdat of the same name.
     if (codePart.indexOf('comdat') >= 0) {
         const comdatRefRegex = COMDAT_REFERENCE_REGEX;
         comdatRefRegex.lastIndex = 0;
@@ -1035,7 +1039,35 @@ function parseReferences(
                 range: new vscode.Range(lineNum, nameStart, lineNum, nameStart + name.length),
             });
         }
+        indexImplicitComdat(codePart, lineNum, referencesByKey);
     }
+}
+
+function indexImplicitComdat(
+    code: string,
+    lineNum: number,
+    referencesByKey: Map<string, SymbolReference[]>
+): void {
+    const keyword = IMPLICIT_COMDAT_REGEX.exec(code);
+    if (!keyword) {
+        return;
+    }
+
+    const first = firstNonWhitespace(code);
+    const firstChar = code.charCodeAt(first);
+    const definition = firstChar === CHAR_AT ? GLOBAL_DEFINITION_REGEX.exec(code)
+        : firstChar === CHAR_LOWER_D ? FUNCTION_DEFINITION_REGEX.exec(code)
+        : null;
+    const global = definition?.[1];
+    if (!global || isDigit(global.charCodeAt(1))) {
+        return;
+    }
+    addReference(referencesByKey, {
+        name: '$' + global.substring(1),
+        kind: SymbolKind.Comdat,
+        range: new vscode.Range(lineNum, keyword.index, lineNum, keyword.index + keyword[0].length),
+        implicit: true,
+    });
 }
 
 /**

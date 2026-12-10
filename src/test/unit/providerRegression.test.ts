@@ -377,6 +377,36 @@ define i32 @named(i1 %c) {
         assert.deepStrictEqual(rangeTexts(doc, (edits as any).get(doc.uri)), ['3:1:my-md']);
     });
 
+    it('should rename comdats that a bare comdat keyword names implicitly', () => {
+        const doc = createMockDocument(`$g = comdat any
+$f = comdat any
+$h = comdat any
+@g = global i32 0, comdat
+@g.extra = global i32 1, comdat($g)
+@h = global i32 2, comdat
+define void @f() comdat {
+  ret void
+}
+define void @f.extra() comdat($f) {
+  ret void
+}`);
+        const rename = new LLVMIRRenameProvider();
+        const renameEdits = (line: number, character: number, newName: string) => {
+            const edits = rename.provideRenameEdits(doc, new vscodeMock.Position(line, character), newName, activeToken);
+            return (edits as any).get(doc.uri).map((edit: any) => {
+                const { start, end } = edit.range;
+                return `${start.line}:${start.character}:${doc.lineAt(start.line).text.substring(start.character, end.character)}=${edit.newText}`;
+            }).sort();
+        };
+
+        assert.deepStrictEqual(referenceTexts(doc, 0, 1), ['0:0:$g', '3:19:comdat', '4:32:$g']);
+        assert.deepStrictEqual(renameEdits(0, 1, 'grp'), ['0:1:g=grp', '3:19:comdat=comdat($grp)', '4:33:g=grp']);
+        assert.deepStrictEqual(renameEdits(3, 1, 'k'), ['0:1:g=k', '3:1:g=k', '4:33:g=k'], 'The global takes its comdat along');
+        assert.deepStrictEqual(renameEdits(6, 13, 'ff'), ['1:1:f=ff', '6:13:f=ff', '9:31:f=ff']);
+        assert.deepStrictEqual(renameEdits(4, 1, 'y'), ['4:1:g.extra=y'], 'An explicit comdat keeps its name');
+        assert.throws(() => renameEdits(3, 1, 'h'), /Comdat \$h already exists/);
+    });
+
     it('should only highlight numbered metadata uses', () => {
         const doc = createMockDocument(`define void @test(ptr %p) !custom !5 {
   %v = load i32, ptr %p, align 4, !my.kind !6

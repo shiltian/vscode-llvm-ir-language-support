@@ -22,6 +22,7 @@ Syntax highlighting and language support for LLVM IR files (`.ll`).
 | Named types | `%` | `%struct.Point` |
 | Metadata | `!` | `!0`, `!llvm.module.flags` |
 | Attribute groups | `#` | `#0` |
+| Comdats | `$` | `$my_comdat` |
 
 ## Installation
 

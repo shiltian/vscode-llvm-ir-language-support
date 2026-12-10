@@ -2,6 +2,8 @@ import * as vscode from 'vscode';
 import {
     getReferencesForSymbol,
     getSymbolAndParsedDocument,
+    getSymbolKey,
+    ParsedDocument,
     resolveSymbol,
     SymbolKind,
 } from '../llvmIrParser';
@@ -73,6 +75,36 @@ function isQuotedIdentifier(name: string): boolean {
         ? name.substring(1)
         : name;
     return withoutPrefix.startsWith('"') && withoutPrefix.endsWith('"');
+}
+
+/**
+ * A global with a bare comdat is in the comdat of the same name, so renaming the global
+ * renames the comdat and its other uses too.
+ */
+function getImplicitComdatLocations(
+    parsed: ParsedDocument,
+    globalName: string,
+    newName: string
+): { range: vscode.Range; fullName: string }[] {
+    const comdat = '$' + globalName.substring(1);
+    const references = parsed.referencesByKey.get(getSymbolKey(SymbolKind.Comdat, comdat)) ?? [];
+    if (!references.some(ref => ref.implicit)) {
+        return [];
+    }
+
+    const newComdat = '$' + (isQuotedIdentifier(globalName) ? `"${newName}"` : newName);
+    if (newComdat !== comdat && parsed.definitions.has(getSymbolKey(SymbolKind.Comdat, newComdat))) {
+        throw new Error(`Comdat ${newComdat} already exists`);
+    }
+
+    const locations = references
+        .filter(ref => !ref.implicit)
+        .map(ref => ({ range: ref.range, fullName: ref.name }));
+    const definition = parsed.definitions.get(getSymbolKey(SymbolKind.Comdat, comdat));
+    if (definition) {
+        locations.push({ range: definition.selectionRange, fullName: definition.name });
+    }
+    return locations;
 }
 
 function validateNewName(kind: SymbolKind, oldName: string, newName: string): void {
@@ -176,6 +208,10 @@ export class LLVMIRRenameProvider implements vscode.RenameProvider {
 
         // Collect all locations that need to be renamed
         const locationsToRename: { range: vscode.Range; fullName: string }[] = [];
+        const oldName = definition?.name || symbol.name;
+        if (actualKind === SymbolKind.GlobalValue || actualKind === SymbolKind.Function) {
+            locationsToRename.push(...getImplicitComdatLocations(parsed, oldName, newName));
+        }
 
         // Add the definition location if it exists
         if (definition) {
@@ -190,6 +226,12 @@ export class LLVMIRRenameProvider implements vscode.RenameProvider {
                 return null;
             }
             if (definition && ref.range.isEqual(definition.selectionRange)) {
+                continue;
+            }
+            if (ref.implicit) {
+                // The comdat no longer has the global's name, so it has to be spelled out.
+                const comdat = isQuotedIdentifier(oldName) ? `$"${newName}"` : `$${newName}`;
+                edits.push(vscode.TextEdit.replace(ref.range, `comdat(${comdat})`));
                 continue;
             }
             locationsToRename.push({
