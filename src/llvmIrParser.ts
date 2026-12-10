@@ -182,10 +182,7 @@ function buildFunctionNameByLine(
     return functionNameByLine;
 }
 
-function normalizeLines(text: string): string[] {
-    return text.replace(/\r\n?/g, '\n').split('\n');
-}
-
+const CHAR_CARRIAGE_RETURN = 13;
 const CHAR_EXCLAMATION = 33;
 const CHAR_QUOTE = 34;
 const CHAR_DOLLAR = 36;
@@ -208,6 +205,15 @@ function isWhitespace(char: number): boolean {
         char === 0x2028 || char === 0x2029 || char === 0x202f || char === 0x205f ||
         char === 0x3000 || char === 0xfeff
     );
+}
+
+/**
+ * VS Code never includes line breaks in a line, but other `TextDocument`
+ * implementations may leave the `\r` of a CRLF line ending in place.
+ */
+function getLineText(document: vscode.TextDocument, line: number): string {
+    const text = document.lineAt(line).text;
+    return text.charCodeAt(text.length - 1) === CHAR_CARRIAGE_RETURN ? text.substring(0, text.length - 1) : text;
 }
 
 function firstNonWhitespace(line: string, start = 0): number {
@@ -309,8 +315,10 @@ export function parseDocument(
     const references: SymbolReference[] = [];
     const referencesByKey = new Map<string, SymbolReference[]>();
     const functionScopes: FunctionScope[] = [];
-    const text = document.getText();
-    const lines = normalizeLines(text);
+    const lines: string[] = new Array(document.lineCount);
+    for (let lineNum = 0; lineNum < lines.length; lineNum++) {
+        lines[lineNum] = getLineText(document, lineNum);
+    }
 
     // First pass: find all function boundaries
     let currentFunction: string | null = null;
@@ -816,7 +824,7 @@ export function getRawSymbolAtPosition(
     document: vscode.TextDocument,
     position: vscode.Position
 ): SymbolAtPosition | null {
-    const line = document.lineAt(position.line).text.replace(/\r$/, '');
+    const line = getLineText(document, position.line);
     const codePart = getReferenceCode(line);
     const col = position.character;
 
