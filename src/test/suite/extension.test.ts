@@ -7,22 +7,22 @@ import * as assert from 'assert';
 import * as vscode from 'vscode';
 import * as path from 'path';
 
+const EXTENSION_ID = 'shiltian.vscode-llvm-ir-language-support';
+
 suite('LLVM IR Extension Integration Tests', () => {
     const testFixturesPath = path.join(__dirname, '../../../examples');
 
     suiteSetup(async () => {
         // Wait for the extension to activate
-        const ext = vscode.extensions.getExtension('Shilei Tian.vscode-llvm-ir-language-support');
+        const ext = vscode.extensions.getExtension(EXTENSION_ID);
         if (ext && !ext.isActive) {
             await ext.activate();
         }
     });
 
     test('Extension should be present', () => {
-        const ext = vscode.extensions.getExtension('Shilei Tian.vscode-llvm-ir-language-support');
-        // Extension might not be installed in test environment, so we just verify the structure works
-        // In actual VS Code with extension loaded, this would be truthy
-        assert.ok(true, 'Test structure is working');
+        const ext = vscode.extensions.getExtension(EXTENSION_ID);
+        assert.ok(ext, `Extension ${EXTENSION_ID} should be loaded`);
     });
 
     test('Should recognize .ll files as LLVM IR', async () => {
