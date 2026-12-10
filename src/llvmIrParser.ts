@@ -711,14 +711,15 @@ function parseFunctionDefinition(
     const name = match[1];
     const startCol = line.indexOf(name);
     const funcEndLine = scope ? scope.endLine : lineNum;
+    const funcEnd = lines[funcEndLine].length;
 
     const def: SymbolDefinition = {
         name,
         kind: SymbolKind.Function,
-        range: new vscode.Range(lineNum, 0, funcEndLine, 0),
+        range: new vscode.Range(lineNum, 0, funcEndLine, funcEnd),
         selectionRange: new vscode.Range(lineNum, startCol, lineNum, startCol + name.length),
         detail: line.trim(),
-        functionRange: new vscode.Range(lineNum, 0, funcEndLine, 0),
+        functionRange: new vscode.Range(lineNum, 0, funcEndLine, funcEnd),
     };
     definitions.set(getSymbolKey(SymbolKind.Function, name), def);
     // Also add as GlobalValue for references

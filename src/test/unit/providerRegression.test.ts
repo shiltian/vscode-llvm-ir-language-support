@@ -100,6 +100,23 @@ entry:
         assert.strictEqual(symbols.filter(symbol => symbol.name === '@global').length, 1);
     });
 
+    it('should cover the closing brace in function symbol ranges', () => {
+        const doc = createMockDocument(`define void @f() {
+entry:
+  ret void
+}  ; end of @f
+define void @g() {
+  ret void`);
+        const symbols = new LLVMIRDocumentSymbolProvider().provideDocumentSymbols(doc, activeToken) as any[];
+        const rangeOf = (name: string) => {
+            const { start, end } = symbols.find(symbol => symbol.name === name).range;
+            return `${start.line}:${start.character}-${end.line}:${end.character}`;
+        };
+
+        assert.strictEqual(rangeOf('@f'), '0:0-3:14');
+        assert.strictEqual(rangeOf('@g'), '4:0-5:10', 'A function that is still being typed');
+    });
+
     it('should rename ordinary symbols without their prefix', () => {
         const content = `define i32 @test(i32 %arg) {
 entry:
