@@ -4,6 +4,7 @@
 
 import * as assert from 'assert';
 
+import { LLVMIRDocumentHighlightProvider } from '../../providers/documentHighlightProvider';
 import { LLVMIRDocumentSymbolProvider } from '../../providers/documentSymbolProvider';
 import { LLVMIRRenameProvider } from '../../providers/renameProvider';
 
@@ -120,5 +121,16 @@ exit:
         const fileEdits = (edits as any).get(doc.uri);
         assert.ok(fileEdits.length >= 2, 'Label rename should edit definition and branch reference');
         assert.ok(fileEdits.every((edit: any) => edit.newText === 'done'));
+    });
+
+    it('should highlight symbols with hundreds of thousands of references', () => {
+        const count = 200000;
+        const content = `@g = global [${count} x ptr] [${Array(count).fill('ptr @g').join(', ')}]`;
+        const doc = createMockDocument(content);
+        const provider = new LLVMIRDocumentHighlightProvider();
+
+        const highlights = provider.provideDocumentHighlights(doc, new vscodeMock.Position(0, 1), activeToken) as any[];
+        assert.ok(Array.isArray(highlights), 'Highlights should be returned');
+        assert.strictEqual(highlights.length, count + 1, 'Definition and every use should be highlighted');
     });
 });

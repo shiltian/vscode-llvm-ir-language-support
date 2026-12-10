@@ -968,30 +968,24 @@ export function getReferencesForSymbol(
     parsed: ParsedDocument,
     symbol: SymbolAtPosition,
     resolved: ResolvedSymbol = resolveSymbol(parsed, symbol)
-): SymbolReference[] {
-    const references: SymbolReference[] = [];
-
-    const addIndexedReferences = (key: string): void => {
-        const indexedReferences = parsed.referencesByKey.get(key);
-        if (indexedReferences) {
-            references.push(...indexedReferences);
-        }
-    };
+): readonly SymbolReference[] {
+    // Never copy with push(...refs): a symbol can have more references than the stack
+    // can hold as call arguments.
+    const indexed = (key: string): readonly SymbolReference[] => parsed.referencesByKey.get(key) ?? [];
 
     if (resolved.actualKind === SymbolKind.LocalValue && symbol.functionName) {
-        addIndexedReferences(getSymbolKey(symbol.kind, symbol.name, symbol.functionName));
-    } else if (resolved.actualKind === SymbolKind.Label && symbol.functionName) {
-        if (symbol.kind === SymbolKind.Label) {
-            addIndexedReferences(getSymbolKey(SymbolKind.Label, resolved.actualName, symbol.functionName));
-            addIndexedReferences(getSymbolKey(SymbolKind.LocalValue, `%${resolved.actualName}`, symbol.functionName));
-        } else {
-            addIndexedReferences(getSymbolKey(symbol.kind, symbol.name, symbol.functionName));
-        }
-    } else {
-        addIndexedReferences(getSymbolKey(symbol.kind, symbol.name));
+        return indexed(getSymbolKey(symbol.kind, symbol.name, symbol.functionName));
     }
 
-    return references;
+    if (resolved.actualKind === SymbolKind.Label && symbol.functionName) {
+        if (symbol.kind === SymbolKind.Label) {
+            return indexed(getSymbolKey(SymbolKind.Label, resolved.actualName, symbol.functionName))
+                .concat(indexed(getSymbolKey(SymbolKind.LocalValue, `%${resolved.actualName}`, symbol.functionName)));
+        }
+        return indexed(getSymbolKey(symbol.kind, symbol.name, symbol.functionName));
+    }
+
+    return indexed(getSymbolKey(symbol.kind, symbol.name));
 }
 
 /**
