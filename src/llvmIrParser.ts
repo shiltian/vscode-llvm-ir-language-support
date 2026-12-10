@@ -66,13 +66,33 @@ interface FunctionScope {
 }
 
 /**
- * Parsed result for a document
+ * The locals and labels of a function, and their uses by name. Labels are used as
+ * `%label` locals.
+ */
+interface FunctionSymbols {
+    definitions: Map<string, SymbolDefinition>;
+    references: Map<string, SymbolReference[]>;
+}
+
+/**
+ * What lookups in a version of a document start from. Only where the functions are and
+ * what is defined outside them is parsed up front, which is cheap even for huge modules.
+ * The symbols of a function and the uses of other symbols are found when they are first
+ * looked up.
  */
 export interface ParsedDocument {
-    definitions: Map<string, SymbolDefinition>;
-    referencesByKey: Map<string, SymbolReference[]>;
+    lines: string[];
     functionScopes: FunctionScope[];
-    functionNameByLine: (string | undefined)[];
+    // Named types, which are all defined outside functions
+    typeNames: Set<string>;
+    // Functions and what is defined outside them, except numbered metadata, of which
+    // debug info has hundreds of thousands
+    moduleDefinitions: Map<string, SymbolDefinition>;
+    functionSymbols: Map<string, FunctionSymbols>;
+    moduleReferences: Map<string, readonly SymbolReference[]>;
+    numberedMetadata: Map<string, SymbolDefinition | null>;
+    // The lines that contain blockaddress, which can use the labels of any function
+    blockAddressLines: number[] | null;
 }
 
 /**
@@ -85,11 +105,17 @@ export interface ResolvedSymbol {
 }
 
 /**
- * Parsed documents, least recently used first. A parse of a large module can take
- * hundreds of megabytes, so only a few are kept.
+ * Parsed documents, least recently used first. A parse holds all the lines of its
+ * document, so only a few are kept.
  */
 export const MAX_CACHED_DOCUMENTS = 4;
 const documentCache = new Map<string, { version: number; parsed: ParsedDocument }>();
+
+// Lookups are only kept for the most recent symbols, since the symbols of a large
+// function or the uses of a common symbol can take megabytes.
+const MAX_CACHED_FUNCTIONS = 16;
+const MAX_CACHED_REFERENCES = 16;
+const MAX_CACHED_METADATA = 256;
 
 const LOCAL_NAME_PATTERN = '%(?:[-a-zA-Z$._][-a-zA-Z$._0-9]*|"[^"]+"|[0-9]+)';
 const GLOBAL_NAME_PATTERN = '@(?:[-a-zA-Z$._][-a-zA-Z$._0-9]*|"[^"]+"|[0-9]+)';
@@ -140,53 +166,65 @@ export function getSymbolKey(kind: SymbolKind, name: string, functionName?: stri
     return `${kind}:${name}`;
 }
 
-function createEmptyParsedDocument(): ParsedDocument {
+function createParsedDocument(lines: string[]): ParsedDocument {
     return {
-        definitions: new Map<string, SymbolDefinition>(),
-        referencesByKey: new Map<string, SymbolReference[]>(),
+        lines,
         functionScopes: [],
-        functionNameByLine: [],
+        typeNames: new Set<string>(),
+        moduleDefinitions: new Map<string, SymbolDefinition>(),
+        functionSymbols: new Map<string, FunctionSymbols>(),
+        moduleReferences: new Map<string, readonly SymbolReference[]>(),
+        numberedMetadata: new Map<string, SymbolDefinition | null>(),
+        blockAddressLines: null,
     };
 }
 
-function addReference(
-    referencesByKey: Map<string, SymbolReference[]>,
-    reference: SymbolReference
-): void {
-    addReferenceToIndex(
-        referencesByKey,
-        getSymbolKey(reference.kind, reference.name, reference.functionName),
-        reference
-    );
+/**
+ * Look up a value in a cache that keeps the `limit` most recently used ones.
+ */
+function getCached<T>(cache: Map<string, T>, key: string, limit: number, compute: () => T): T {
+    const cached = cache.get(key);
+    if (cached !== undefined) {
+        cache.delete(key);
+        cache.set(key, cached);
+        return cached;
+    }
+
+    const value = compute();
+    cache.set(key, value);
+    if (cache.size > limit) {
+        cache.delete(cache.keys().next().value!);
+    }
+    return value;
 }
 
-function addReferenceToIndex(
-    referencesByKey: Map<string, SymbolReference[]>,
-    key: string,
-    reference: SymbolReference
-): void {
-    const refs = referencesByKey.get(key);
+function addReference(references: Map<string, SymbolReference[]>, reference: SymbolReference): void {
+    const refs = references.get(reference.name);
     if (refs) {
         refs.push(reference);
     } else {
-        referencesByKey.set(key, [reference]);
+        references.set(reference.name, [reference]);
     }
 }
 
-function buildFunctionNameByLine(
-    lineCount: number,
-    functionScopes: FunctionScope[]
-): (string | undefined)[] {
-    const functionNameByLine: (string | undefined)[] = new Array(lineCount);
-
-    for (const scope of functionScopes) {
-        const endLine = Math.min(scope.endLine, lineCount - 1);
-        for (let lineNum = scope.startLine; lineNum <= endLine; lineNum++) {
-            functionNameByLine[lineNum] = scope.name;
+/**
+ * The function that a line is in. Functions are in order and do not overlap.
+ */
+function getScopeAtLine(functionScopes: FunctionScope[], line: number): FunctionScope | undefined {
+    let low = 0;
+    let high = functionScopes.length - 1;
+    while (low <= high) {
+        const middle = (low + high) >> 1;
+        const scope = functionScopes[middle];
+        if (line < scope.startLine) {
+            high = middle - 1;
+        } else if (line > scope.endLine) {
+            low = middle + 1;
+        } else {
+            return scope;
         }
     }
-
-    return functionNameByLine;
+    return undefined;
 }
 
 const CHAR_CARRIAGE_RETURN = 13;
@@ -311,7 +349,7 @@ function isLocalName(definitions: Map<string, SymbolDefinition>, name: string, f
  * values have separate namespaces, so `%0` can be both a numbered type and a local.
  */
 function isTypeReference(
-    definitions: Map<string, SymbolDefinition>,
+    parsed: ParsedDocument,
     name: string,
     functionName: string | undefined,
     code: string,
@@ -322,29 +360,11 @@ function isTypeReference(
         return true;
     }
     // Every named type is defined in the module, so any other name is a local.
-    if (!definitions.has(getSymbolKey(SymbolKind.NamedType, name))) {
+    if (!parsed.typeNames.has(name)) {
         return false;
     }
-    return isTypePosition(code, start, end) || !isLocalName(definitions, name, functionName);
-}
-
-/**
- * Index the `%name` tokens inside functions that name a type outside a type position.
- * They are types unless the function has a local of the same name, and a local can be
- * defined after its uses, so this runs after everything is parsed.
- */
-function indexTypeOrLocalReferences(
-    references: SymbolReference[],
-    definitions: Map<string, SymbolDefinition>,
-    referencesByKey: Map<string, SymbolReference[]>
-): void {
-    for (const reference of references) {
-        if (!isLocalName(definitions, reference.name, reference.functionName as string)) {
-            reference.kind = SymbolKind.NamedType;
-            reference.functionName = undefined;
-        }
-        addReference(referencesByKey, reference);
-    }
+    return isTypePosition(code, start, end) ||
+        !isLocalName(getFunctionSymbols(parsed, functionName).definitions, name, functionName);
 }
 
 /**
@@ -458,7 +478,7 @@ function countBracesOutsideStringsAndComments(line: string): number {
 }
 
 /**
- * Parse a document and extract all definitions and references
+ * Parse where the functions of a document are and what is defined outside them.
  */
 export function parseDocument(
     document: vscode.TextDocument,
@@ -472,15 +492,12 @@ export function parseDocument(
         return cached.parsed;
     }
 
-    const definitions = new Map<string, SymbolDefinition>();
-    const referencesByKey = new Map<string, SymbolReference[]>();
-    const typeOrLocalReferences: SymbolReference[] = [];
-    const typeNames = new Set<string>();
-    const functionScopes: FunctionScope[] = [];
     const lines: string[] = new Array(document.lineCount);
     for (let lineNum = 0; lineNum < lines.length; lineNum++) {
         lines[lineNum] = getLineText(document, lineNum);
     }
+    const parsed = createParsedDocument(lines);
+    const { functionScopes, typeNames, moduleDefinitions } = parsed;
 
     // First pass: find all function boundaries. A function that is never closed, which
     // is normal while typing, ends where the next function or module-level line starts.
@@ -495,7 +512,7 @@ export function parseDocument(
 
     for (let lineNum = 0; lineNum < lines.length; lineNum++) {
         if (token?.isCancellationRequested) {
-            return createEmptyParsedDocument();
+            return createParsedDocument([]);
         }
 
         const line = lines[lineNum];
@@ -544,39 +561,28 @@ export function parseDocument(
         closeFunction(lines.length - 1);
     }
 
-    const functionNameByLine = buildFunctionNameByLine(lines.length, functionScopes);
-    const scopeByStartLine = new Map<number, FunctionScope>();
-    for (const scope of functionScopes) {
-        scopeByStartLine.set(scope.startLine, scope);
-    }
-
-    // Second pass: parse definitions and references with function scope awareness
-    currentFunction = null;
-
+    // Second pass: the functions and what is defined outside them.
+    let scopeIndex = 0;
     for (let lineNum = 0; lineNum < lines.length; lineNum++) {
         if (token?.isCancellationRequested) {
-            return createEmptyParsedDocument();
+            return createParsedDocument([]);
         }
 
         const line = lines[lineNum];
-        const first = firstNonWhitespace(line);
-        currentFunction = functionNameByLine[lineNum] || null;
-
-        // Skip empty lines and comments
-        if (first < 0 || line.charCodeAt(first) === CHAR_SEMICOLON) {
+        const scope = functionScopes[scopeIndex];
+        if (scope && scope.startLine === lineNum) {
+            defineFunction(lines, FUNCTION_DEFINITION_REGEX.exec(line)!, scope, moduleDefinitions);
+            lineNum = scope.endLine;
+            scopeIndex++;
             continue;
         }
 
-        // Parse definitions
-        parseDefinitions(lines, lineNum, first, definitions, currentFunction, scopeByStartLine);
-
-        // Parse references
-        parseReferences(line, lineNum, referencesByKey, typeNames, typeOrLocalReferences, currentFunction);
+        const first = firstNonWhitespace(line);
+        if (first >= 0 && line.charCodeAt(first) !== CHAR_SEMICOLON) {
+            parseModuleDefinition(line, lineNum, first, moduleDefinitions);
+        }
     }
 
-    indexTypeOrLocalReferences(typeOrLocalReferences, definitions, referencesByKey);
-
-    const parsed = { definitions, referencesByKey, functionScopes, functionNameByLine };
     documentCache.delete(cacheKey);
     documentCache.set(cacheKey, { version: document.version, parsed });
     if (documentCache.size > MAX_CACHED_DOCUMENTS) {
@@ -586,17 +592,14 @@ export function parseDocument(
 }
 
 /**
- * Parse definitions from a line
+ * Parse a definition outside functions.
  */
-function parseDefinitions(
-    lines: string[],
+function parseModuleDefinition(
+    line: string,
     lineNum: number,
     first: number,
-    definitions: Map<string, SymbolDefinition>,
-    currentFunction: string | null,
-    scopeByStartLine: Map<number, FunctionScope>
+    definitions: Map<string, SymbolDefinition>
 ): void {
-    const line = lines[lineNum];
     let match: RegExpExecArray | null;
 
     switch (line.charCodeAt(first)) {
@@ -604,14 +607,6 @@ function parseDefinitions(
             // Named type definition: %typename = type ...
             if ((match = TYPE_DEFINITION_REGEX.exec(line))) {
                 addLineDefinition(definitions, SymbolKind.NamedType, match[1], line, lineNum, line.trim());
-                return;
-            }
-
-            // Local value definition: %name = ... (must be inside a function)
-            if (currentFunction && (match = LOCAL_DEFINITION_REGEX.exec(line))) {
-                addLineDefinition(
-                    definitions, SymbolKind.LocalValue, match[1], line, lineNum, line.trim(), currentFunction
-                );
             }
             return;
 
@@ -633,49 +628,87 @@ function parseDefinitions(
             return;
 
         case CHAR_EXCLAMATION:
-            // Metadata definition: !name = ... or !0 = ...
-            if ((match = METADATA_DEFINITION_REGEX.exec(line))) {
+            // Metadata definition: !name = ... Numbered ones are looked up when needed.
+            if (!isDigit(line.charCodeAt(first + 1)) && (match = METADATA_DEFINITION_REGEX.exec(line))) {
                 addLineDefinition(definitions, SymbolKind.Metadata, match[1], line, lineNum, line.trim());
             }
             return;
 
         case CHAR_LOWER_D:
-            if (line.startsWith('define', first) && (match = FUNCTION_DEFINITION_REGEX.exec(line))) {
-                parseFunctionDefinition(lines, lineNum, match, definitions, scopeByStartLine.get(lineNum));
-            } else if (line.startsWith('declare', first) && (match = FUNCTION_DECLARATION_REGEX.exec(line))) {
+            if (line.startsWith('declare', first) && (match = FUNCTION_DECLARATION_REGEX.exec(line))) {
                 const def = addLineDefinition(definitions, SymbolKind.Function, match[1], line, lineNum, line.trim());
                 definitions.set(getSymbolKey(SymbolKind.GlobalValue, def.name), def);
             }
-            break;
+            return;
 
         case CHAR_LOWER_A:
             // Attribute group definition: attributes #0 = { ... }
             if (line.startsWith('attributes', first) && (match = ATTRIBUTE_GROUP_DEFINITION_REGEX.exec(line))) {
                 addLineDefinition(definitions, SymbolKind.AttributeGroup, match[1], line, lineNum, line.trim());
             }
-            break;
+            return;
 
         case CHAR_DOLLAR:
             // Comdat definition: $name = comdat ...
             if ((match = COMDAT_DEFINITION_REGEX.exec(line))) {
                 addLineDefinition(definitions, SymbolKind.Comdat, match[1], line, lineNum, line.trim());
             }
-            break;
+            return;
+    }
+}
+
+/**
+ * Parse the definition of a local or label on a line of a function after the first.
+ * Anything else that can be defined ends the function.
+ */
+function parseLocalDefinition(
+    line: string,
+    lineNum: number,
+    first: number,
+    definitions: Map<string, SymbolDefinition>,
+    functionName: string
+): void {
+    let match: RegExpExecArray | null;
+    if (line.charCodeAt(first) === CHAR_PERCENT) {
+        // Local value definition: %name = ...
+        if ((match = LOCAL_DEFINITION_REGEX.exec(line))) {
+            addLineDefinition(definitions, SymbolKind.LocalValue, match[1], line, lineNum, line.trim(), functionName);
+        }
+        return;
     }
 
-    // Label definition: labelname: (must be inside a function)
-    if (currentFunction && (match = LABEL_DEFINITION_REGEX.exec(line))) {
+    // Label definition: labelname:
+    if ((match = LABEL_DEFINITION_REGEX.exec(line))) {
         const indent = match[1].length;
         const name = match[2];
-        definitions.set(getSymbolKey(SymbolKind.Label, name, currentFunction), {
+        definitions.set(getSymbolKey(SymbolKind.Label, name, functionName), {
             name,
             kind: SymbolKind.Label,
             range: new vscode.Range(lineNum, 0, lineNum, line.length),
             selectionRange: new vscode.Range(lineNum, indent, lineNum, indent + name.length),
             detail: `label ${name}`,
-            functionName: currentFunction,
+            functionName,
         });
     }
+}
+
+function createLineDefinition(
+    kind: SymbolKind,
+    name: string,
+    line: string,
+    lineNum: number,
+    detail: string,
+    functionName?: string
+): SymbolDefinition {
+    const startCol = line.indexOf(name);
+    return {
+        name,
+        kind,
+        range: new vscode.Range(lineNum, 0, lineNum, line.length),
+        selectionRange: new vscode.Range(lineNum, startCol, lineNum, startCol + name.length),
+        detail,
+        functionName,
+    };
 }
 
 function addLineDefinition(
@@ -687,48 +720,51 @@ function addLineDefinition(
     detail: string,
     functionName?: string
 ): SymbolDefinition {
-    const startCol = line.indexOf(name);
-    const def: SymbolDefinition = {
-        name,
-        kind,
-        range: new vscode.Range(lineNum, 0, lineNum, line.length),
-        selectionRange: new vscode.Range(lineNum, startCol, lineNum, startCol + name.length),
-        detail,
-        functionName,
-    };
+    const def = createLineDefinition(kind, name, line, lineNum, detail, functionName);
     definitions.set(getSymbolKey(kind, name, functionName), def);
     return def;
 }
 
-function parseFunctionDefinition(
+/**
+ * Define a function, which is a global too.
+ */
+function defineFunction(
     lines: string[],
-    lineNum: number,
     match: RegExpExecArray,
-    definitions: Map<string, SymbolDefinition>,
-    scope: FunctionScope | undefined
+    scope: FunctionScope,
+    definitions: Map<string, SymbolDefinition>
 ): void {
+    const lineNum = scope.startLine;
     const line = lines[lineNum];
     const name = match[1];
     const startCol = line.indexOf(name);
-    const funcEndLine = scope ? scope.endLine : lineNum;
-    const funcEnd = lines[funcEndLine].length;
+    const funcEnd = lines[scope.endLine].length;
 
     const def: SymbolDefinition = {
         name,
         kind: SymbolKind.Function,
-        range: new vscode.Range(lineNum, 0, funcEndLine, funcEnd),
+        range: new vscode.Range(lineNum, 0, scope.endLine, funcEnd),
         selectionRange: new vscode.Range(lineNum, startCol, lineNum, startCol + name.length),
         detail: line.trim(),
-        functionRange: new vscode.Range(lineNum, 0, funcEndLine, funcEnd),
+        functionRange: new vscode.Range(lineNum, 0, scope.endLine, funcEnd),
     };
     definitions.set(getSymbolKey(SymbolKind.Function, name), def);
     // Also add as GlobalValue for references
     definitions.set(getSymbolKey(SymbolKind.GlobalValue, name), def);
+}
 
+/**
+ * Define the parameters of a function and, if they are numbered after them, its
+ * unnamed entry block.
+ */
+function defineParameters(lines: string[], scope: FunctionScope, definitions: Map<string, SymbolDefinition>): void {
+    const match = FUNCTION_DEFINITION_REGEX.exec(lines[scope.startLine])!;
     // The header can continue on the lines up to the one that opens the body.
-    const lastHeaderLine = !scope ? lineNum : scope.bodyStartLine >= 0 ? scope.bodyStartLine : scope.endLine;
-    const nextNumber = parseParameters(lines, lineNum, match[0].length - 1, lastHeaderLine, definitions, name);
-    if (scope && nextNumber !== null) {
+    const lastHeaderLine = scope.bodyStartLine >= 0 ? scope.bodyStartLine : scope.endLine;
+    const nextNumber = parseParameters(
+        lines, scope.startLine, match[0].length - 1, lastHeaderLine, definitions, scope.name
+    );
+    if (nextNumber !== null) {
         defineImplicitEntryBlock(lines, scope, nextNumber, definitions);
     }
 }
@@ -938,129 +974,319 @@ function getParameterNameMatch(parameter: string, first: number): RegExpExecArra
     return lastMatch;
 }
 
+function getFunctionSymbols(parsed: ParsedDocument, functionName: string): FunctionSymbols {
+    return getCached(parsed.functionSymbols, functionName, MAX_CACHED_FUNCTIONS, () =>
+        parseFunctionSymbols(parsed, functionName)
+    );
+}
+
 /**
- * Parse references from a line
+ * Parse the locals and labels of a function and their uses. Functions with the same name
+ * share them. The labels can also be used in a blockaddress anywhere else.
  */
-function parseReferences(
+function parseFunctionSymbols(parsed: ParsedDocument, functionName: string): FunctionSymbols {
+    const { lines, typeNames } = parsed;
+    const definitions = new Map<string, SymbolDefinition>();
+    const references = new Map<string, SymbolReference[]>();
+    const typeOrLocalReferences: SymbolReference[] = [];
+    const blockAddressLines = getBlockAddressLines(parsed);
+    let blockAddressIndex = 0;
+    const parseBlockAddressesBefore = (endLine: number) => {
+        for (; blockAddressIndex < blockAddressLines.length && blockAddressLines[blockAddressIndex] < endLine;
+            blockAddressIndex++) {
+            const lineNum = blockAddressLines[blockAddressIndex];
+            const line = lines[lineNum];
+            for (const label of getBlockAddressLabels(getReferenceCode(line), line, lineNum) ?? []) {
+                if (label.functionName === functionName) {
+                    addReference(references, label);
+                }
+            }
+        }
+    };
+
+    for (const scope of parsed.functionScopes) {
+        if (scope.name !== functionName) {
+            continue;
+        }
+        parseBlockAddressesBefore(scope.startLine);
+
+        for (let lineNum = scope.startLine; lineNum <= scope.endLine; lineNum++) {
+            const line = lines[lineNum];
+            const first = firstNonWhitespace(line);
+            if (first < 0 || line.charCodeAt(first) === CHAR_SEMICOLON) {
+                continue;
+            }
+            if (lineNum === scope.startLine) {
+                defineParameters(lines, scope, definitions);
+            } else {
+                parseLocalDefinition(line, lineNum, first, definitions, functionName);
+            }
+            parseLocalReferences(line, lineNum, functionName, typeNames, references, typeOrLocalReferences);
+        }
+
+        while (blockAddressIndex < blockAddressLines.length && blockAddressLines[blockAddressIndex] <= scope.endLine) {
+            blockAddressIndex++;
+        }
+    }
+    parseBlockAddressesBefore(lines.length);
+
+    for (const reference of typeOrLocalReferences) {
+        if (isLocalName(definitions, reference.name, functionName)) {
+            addReference(references, reference);
+        }
+    }
+    return { definitions, references };
+}
+
+/**
+ * Find the uses of locals and labels in a line of a function. A name that is also a type
+ * is a type outside a type position too, unless the function has a local of that name,
+ * which can be defined after its uses, so those are collected in `typeOrLocalReferences`.
+ */
+function parseLocalReferences(
     line: string,
     lineNum: number,
-    referencesByKey: Map<string, SymbolReference[]>,
+    functionName: string,
     typeNames: Set<string>,
-    typeOrLocalReferences: SymbolReference[],
-    currentFunction: string | null
+    references: Map<string, SymbolReference[]>,
+    typeOrLocalReferences: SymbolReference[]
 ): void {
-    const codePart = getReferenceCode(line);
-    let match;
+    const code = getReferenceCode(line);
+    if (code.indexOf('%') < 0) {
+        return;
+    }
 
-    // Global references: @name, @"name", @0
-    if (codePart.indexOf('@') >= 0) {
-        const globalRefRegex = GLOBAL_TOKEN_REGEX;
-        globalRefRegex.lastIndex = 0;
-        while ((match = globalRefRegex.exec(codePart)) !== null) {
-            const fullName = tokenText(line, match[0], match.index);
-            addReference(referencesByKey, {
-                name: fullName,
-                kind: SymbolKind.GlobalValue,
-                range: new vscode.Range(lineNum, match.index, lineNum, match.index + fullName.length),
-            });
+    const labels = getBlockAddressLabels(code, line, lineNum);
+    for (const label of labels ?? []) {
+        if (label.functionName === functionName) {
+            addReference(references, label);
         }
     }
 
-    // Local and type references: %name, %"name", %0. Labels are referenced the same
-    // way. Outside functions there are no locals.
-    if (codePart.indexOf('%') >= 0) {
-        const blockAddressLabels = indexBlockAddressLabels(codePart, line, lineNum, referencesByKey);
-        const localRefRegex = LOCAL_TOKEN_REGEX;
-        localRefRegex.lastIndex = 0;
-        while ((match = localRefRegex.exec(codePart)) !== null) {
-            if (blockAddressLabels?.has(match.index)) {
-                continue;
-            }
-            const fullName = tokenText(line, match[0], match.index);
-            const end = match.index + fullName.length;
-            const range = new vscode.Range(lineNum, match.index, lineNum, end);
-            if (!currentFunction) {
-                addReference(referencesByKey, { name: fullName, kind: SymbolKind.NamedType, range });
-            } else if (!typeNames.has(fullName)) {
-                addReference(referencesByKey, {
-                    name: fullName,
-                    kind: SymbolKind.LocalValue,
-                    range,
-                    functionName: currentFunction,
-                });
-            } else if (isTypePosition(codePart, match.index, end)) {
-                addReference(referencesByKey, { name: fullName, kind: SymbolKind.NamedType, range });
-            } else {
-                typeOrLocalReferences.push({
-                    name: fullName,
-                    kind: SymbolKind.LocalValue,
-                    range,
-                    functionName: currentFunction,
-                });
-            }
+    const regex = LOCAL_TOKEN_REGEX;
+    regex.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(code)) !== null) {
+        if (labels && isBlockAddressLabel(labels, match.index)) {
+            continue;
         }
-    }
+        const name = tokenText(line, match[0], match.index);
+        const end = match.index + name.length;
+        const isTypeName = typeNames.has(name);
+        if (isTypeName && isTypePosition(code, match.index, end)) {
+            continue;
+        }
 
-    // Metadata references: !0. Named metadata cannot be referenced, so any other
-    // !name is an attachment kind such as !dbg or a node keyword such as !DILocation.
-    if (codePart.indexOf('!') >= 0) {
-        const metadataRefRegex = NUMBERED_METADATA_TOKEN_REGEX;
-        metadataRefRegex.lastIndex = 0;
-        while ((match = metadataRefRegex.exec(codePart)) !== null) {
-            // Skip if it's a definition (has = after it)
-            const next = firstNonWhitespace(codePart, match.index + match[0].length);
-            if (next >= 0 && codePart.charCodeAt(next) === CHAR_EQUALS) {
-                continue;
-            }
-            addReference(referencesByKey, {
-                name: match[0],
-                kind: SymbolKind.Metadata,
-                range: new vscode.Range(lineNum, match.index, lineNum, match.index + match[0].length),
-            });
+        const reference: SymbolReference = {
+            name,
+            kind: SymbolKind.LocalValue,
+            range: new vscode.Range(lineNum, match.index, lineNum, end),
+            functionName,
+        };
+        if (isTypeName) {
+            typeOrLocalReferences.push(reference);
+        } else {
+            addReference(references, reference);
         }
-    }
-
-    // Attribute group references: #0
-    if (codePart.indexOf('#') >= 0) {
-        const attrRegex = ATTRIBUTE_GROUP_TOKEN_REGEX;
-        attrRegex.lastIndex = 0;
-        while ((match = attrRegex.exec(codePart)) !== null) {
-            const fullName = match[0];
-            addReference(referencesByKey, {
-                name: fullName,
-                kind: SymbolKind.AttributeGroup,
-                range: new vscode.Range(lineNum, match.index, lineNum, match.index + fullName.length),
-            });
-        }
-    }
-
-    // Comdat references: comdat($name), or a bare comdat on a global or function, which
-    // puts it in the comdat of the same name.
-    if (codePart.indexOf('comdat') >= 0) {
-        const comdatRefRegex = COMDAT_REFERENCE_REGEX;
-        comdatRefRegex.lastIndex = 0;
-        while ((match = comdatRefRegex.exec(codePart)) !== null) {
-            const nameStart = match.index + match[0].indexOf(match[1]);
-            const name = tokenText(line, match[1], nameStart);
-            addReference(referencesByKey, {
-                name,
-                kind: SymbolKind.Comdat,
-                range: new vscode.Range(lineNum, nameStart, lineNum, nameStart + name.length),
-            });
-        }
-        indexImplicitComdat(codePart, line, lineNum, referencesByKey);
     }
 }
 
-function indexImplicitComdat(
-    code: string,
-    line: string,
-    lineNum: number,
-    referencesByKey: Map<string, SymbolReference[]>
-): void {
+/**
+ * The labels named by blockaddress(@function, %label) in the code of a line, which belong
+ * to @function wherever they appear.
+ */
+function getBlockAddressLabels(code: string, line: string, lineNum: number): SymbolReference[] | null {
+    if (code.indexOf('blockaddress') < 0) {
+        return null;
+    }
+
+    const labels: SymbolReference[] = [];
+    const regex = BLOCKADDRESS_REGEX;
+    regex.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(code)) !== null) {
+        const start = match.index + match[0].length - match[2].length;
+        const name = tokenText(line, match[2], start);
+        labels.push({
+            name,
+            kind: SymbolKind.LocalValue,
+            range: new vscode.Range(lineNum, start, lineNum, start + name.length),
+            functionName: tokenText(line, match[1], match.index + match[0].indexOf(match[1])),
+        });
+    }
+    return labels;
+}
+
+function isBlockAddressLabel(labels: SymbolReference[], start: number): boolean {
+    return labels.some(label => label.range.start.character === start);
+}
+
+function getBlockAddressLines(parsed: ParsedDocument): number[] {
+    if (!parsed.blockAddressLines) {
+        const blockAddressLines: number[] = [];
+        const { lines } = parsed;
+        for (let lineNum = 0; lineNum < lines.length; lineNum++) {
+            if (lines[lineNum].includes('blockaddress')) {
+                blockAddressLines.push(lineNum);
+            }
+        }
+        parsed.blockAddressLines = blockAddressLines;
+    }
+    return parsed.blockAddressLines;
+}
+
+/**
+ * Find the uses of a symbol that is defined outside functions. Only the lines that
+ * contain its name can use it, and finding those is fast.
+ */
+function findModuleReferences(parsed: ParsedDocument, kind: SymbolKind, name: string): SymbolReference[] {
+    switch (kind) {
+        case SymbolKind.GlobalValue:
+            return findTokenReferences(parsed, kind, name, GLOBAL_TOKEN_REGEX);
+        case SymbolKind.NamedType:
+            return findTypeReferences(parsed, name);
+        case SymbolKind.Metadata:
+            // Named metadata cannot be referenced, so any other !name is an attachment
+            // kind such as !dbg or a node keyword such as !DILocation.
+            return isDigit(name.charCodeAt(1)) ? findTokenReferences(parsed, kind, name, NUMBERED_METADATA_TOKEN_REGEX) : [];
+        case SymbolKind.AttributeGroup:
+            return findTokenReferences(parsed, kind, name, ATTRIBUTE_GROUP_TOKEN_REGEX);
+        case SymbolKind.Comdat:
+            return findComdatReferences(parsed, name);
+        default:
+            return [];
+    }
+}
+
+function findTokenReferences(
+    parsed: ParsedDocument,
+    kind: SymbolKind,
+    name: string,
+    regex: RegExp
+): SymbolReference[] {
+    const references: SymbolReference[] = [];
+    const { lines } = parsed;
+    for (let lineNum = 0; lineNum < lines.length; lineNum++) {
+        const line = lines[lineNum];
+        if (!line.includes(name)) {
+            continue;
+        }
+
+        const code = getReferenceCode(line);
+        regex.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        while ((match = regex.exec(code)) !== null) {
+            if (tokenText(line, match[0], match.index) !== name) {
+                continue;
+            }
+            // Skip a metadata definition (has = after it)
+            if (kind === SymbolKind.Metadata) {
+                const next = firstNonWhitespace(code, match.index + name.length);
+                if (next >= 0 && code.charCodeAt(next) === CHAR_EQUALS) {
+                    continue;
+                }
+            }
+            references.push({
+                name,
+                kind,
+                range: new vscode.Range(lineNum, match.index, lineNum, match.index + name.length),
+            });
+        }
+    }
+    return references;
+}
+
+/**
+ * Find the uses of a named type. Outside functions every %name is a type, and inside them
+ * a type name is a local where the function has a local of that name, unless it is in a
+ * type position.
+ */
+function findTypeReferences(parsed: ParsedDocument, name: string): SymbolReference[] {
+    const references: SymbolReference[] = [];
+    const typeOrLocalReferences: SymbolReference[] = [];
+    const { lines, functionScopes } = parsed;
+    const isTypeName = parsed.typeNames.has(name);
+    for (let lineNum = 0; lineNum < lines.length; lineNum++) {
+        const line = lines[lineNum];
+        if (!line.includes(name)) {
+            continue;
+        }
+        const functionName = getScopeAtLine(functionScopes, lineNum)?.name;
+        if (functionName && !isTypeName) {
+            continue;
+        }
+
+        const code = getReferenceCode(line);
+        const labels = getBlockAddressLabels(code, line, lineNum);
+        const regex = LOCAL_TOKEN_REGEX;
+        regex.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        while ((match = regex.exec(code)) !== null) {
+            if ((labels && isBlockAddressLabel(labels, match.index)) || tokenText(line, match[0], match.index) !== name) {
+                continue;
+            }
+            const end = match.index + name.length;
+            const range = new vscode.Range(lineNum, match.index, lineNum, end);
+            if (!functionName || isTypePosition(code, match.index, end)) {
+                references.push({ name, kind: SymbolKind.NamedType, range });
+            } else {
+                typeOrLocalReferences.push({ name, kind: SymbolKind.NamedType, range, functionName });
+            }
+        }
+    }
+
+    for (const { range, functionName } of typeOrLocalReferences) {
+        const { definitions } = getFunctionSymbols(parsed, functionName!);
+        if (!isLocalName(definitions, name, functionName!)) {
+            references.push({ name, kind: SymbolKind.NamedType, range });
+        }
+    }
+    return references;
+}
+
+/**
+ * Find the uses of a comdat: comdat($name), or a bare comdat on a global or function,
+ * which puts it in the comdat of the same name.
+ */
+function findComdatReferences(parsed: ParsedDocument, name: string): SymbolReference[] {
+    const references: SymbolReference[] = [];
+    const { lines } = parsed;
+    for (let lineNum = 0; lineNum < lines.length; lineNum++) {
+        const line = lines[lineNum];
+        if (!line.includes('comdat')) {
+            continue;
+        }
+        const code = getReferenceCode(line);
+        if (code.indexOf('comdat') < 0) {
+            continue;
+        }
+
+        const regex = COMDAT_REFERENCE_REGEX;
+        regex.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        while ((match = regex.exec(code)) !== null) {
+            const nameStart = match.index + match[0].indexOf(match[1]);
+            if (tokenText(line, match[1], nameStart) === name) {
+                references.push({
+                    name,
+                    kind: SymbolKind.Comdat,
+                    range: new vscode.Range(lineNum, nameStart, lineNum, nameStart + name.length),
+                });
+            }
+        }
+
+        const implicit = getImplicitComdat(code, line, lineNum);
+        if (implicit?.name === name) {
+            references.push(implicit);
+        }
+    }
+    return references;
+}
+
+function getImplicitComdat(code: string, line: string, lineNum: number): SymbolReference | null {
     const keyword = IMPLICIT_COMDAT_REGEX.exec(code);
     if (!keyword) {
-        return;
+        return null;
     }
 
     const first = firstNonWhitespace(code);
@@ -1069,47 +1295,34 @@ function indexImplicitComdat(
         : firstChar === CHAR_LOWER_D ? FUNCTION_DEFINITION_REGEX.exec(code)
         : null;
     if (!definition || isDigit(definition[1].charCodeAt(1))) {
-        return;
+        return null;
     }
     const global = tokenText(line, definition[1], definition[0].lastIndexOf(definition[1]));
-    addReference(referencesByKey, {
+    return {
         name: '$' + global.substring(1),
         kind: SymbolKind.Comdat,
         range: new vscode.Range(lineNum, keyword.index, lineNum, keyword.index + keyword[0].length),
         implicit: true,
-    });
+    };
 }
 
 /**
- * Index the labels named by blockaddress(@function, %label), which belong to
- * @function wherever they appear. Returns where each label token starts.
+ * Find the definition of numbered metadata. The last one wins if there are several.
  */
-function indexBlockAddressLabels(
-    code: string,
-    line: string,
-    lineNum: number,
-    referencesByKey: Map<string, SymbolReference[]>
-): Set<number> | null {
-    if (code.indexOf('blockaddress') < 0) {
-        return null;
+function findNumberedMetadataDefinition(parsed: ParsedDocument, name: string): SymbolDefinition | null {
+    const { lines } = parsed;
+    for (let lineNum = lines.length - 1; lineNum >= 0; lineNum--) {
+        const line = lines[lineNum];
+        const first = firstNonWhitespace(line);
+        if (first < 0 || line.charCodeAt(first) !== CHAR_EXCLAMATION || !line.startsWith(name, first)) {
+            continue;
+        }
+        const match = METADATA_DEFINITION_REGEX.exec(line);
+        if (match && match[1] === name) {
+            return createLineDefinition(SymbolKind.Metadata, name, line, lineNum, line.trim());
+        }
     }
-
-    const starts = new Set<number>();
-    const regex = BLOCKADDRESS_REGEX;
-    regex.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = regex.exec(code)) !== null) {
-        const start = match.index + match[0].length - match[2].length;
-        const name = tokenText(line, match[2], start);
-        starts.add(start);
-        addReference(referencesByKey, {
-            name,
-            kind: SymbolKind.LocalValue,
-            range: new vscode.Range(lineNum, start, lineNum, start + name.length),
-            functionName: tokenText(line, match[1], match.index + match[0].indexOf(match[1])),
-        });
-    }
-    return starts;
+    return null;
 }
 
 /**
@@ -1137,7 +1350,7 @@ export function getFunctionAtPosition(
     parsed: ParsedDocument,
     position: vscode.Position
 ): string | undefined {
-    return parsed.functionNameByLine[position.line];
+    return getScopeAtLine(parsed.functionScopes, position.line)?.name;
 }
 
 /**
@@ -1181,7 +1394,7 @@ function scopeSymbol(
             return { ...symbol, functionName: blockAddressFunction };
         }
         const functionName = getFunctionAtPosition(parsed, start);
-        if (isTypeReference(parsed.definitions, symbol.name, functionName, code, start.character, end.character)) {
+        if (isTypeReference(parsed, symbol.name, functionName, code, start.character, end.character)) {
             return { ...symbol, kind: SymbolKind.NamedType };
         }
         return { ...symbol, functionName };
@@ -1299,7 +1512,21 @@ export function getDefinition(
     name: string,
     functionName?: string
 ): SymbolDefinition | undefined {
-    return parsed.definitions.get(getSymbolKey(kind, name, functionName));
+    switch (kind) {
+        case SymbolKind.LocalValue:
+        case SymbolKind.Label:
+            return functionName
+                ? getFunctionSymbols(parsed, functionName).definitions.get(getSymbolKey(kind, name, functionName))
+                : undefined;
+        case SymbolKind.Metadata:
+            if (isDigit(name.charCodeAt(1))) {
+                return getCached(parsed.numberedMetadata, name, MAX_CACHED_METADATA, () =>
+                    findNumberedMetadataDefinition(parsed, name)
+                ) ?? undefined;
+            }
+            break;
+    }
+    return parsed.moduleDefinitions.get(getSymbolKey(kind, name));
 }
 
 /**
@@ -1312,7 +1539,18 @@ export function getReferences(
     name: string,
     functionName?: string
 ): readonly SymbolReference[] {
-    return parsed.referencesByKey.get(getSymbolKey(kind, name, functionName)) ?? [];
+    switch (kind) {
+        case SymbolKind.LocalValue:
+            return functionName ? getFunctionSymbols(parsed, functionName).references.get(name) ?? [] : [];
+        case SymbolKind.Label:
+        case SymbolKind.Function:
+            // Labels are used as locals and functions as globals.
+            return [];
+        default:
+            return getCached(parsed.moduleReferences, getSymbolKey(kind, name), MAX_CACHED_REFERENCES, () =>
+                findModuleReferences(parsed, kind, name)
+            );
+    }
 }
 
 /**
@@ -1320,16 +1558,14 @@ export function getReferences(
  * each once and in document order.
  */
 export function getModuleDefinitions(parsed: ParsedDocument): SymbolDefinition[] {
+    // A function is defined both as a function and as a global.
     const seen = new Set<SymbolDefinition>();
     const result: SymbolDefinition[] = [];
-    for (const definition of parsed.definitions.values()) {
-        if (definition.kind === SymbolKind.LocalValue || definition.kind === SymbolKind.Label ||
-            (definition.kind === SymbolKind.Metadata && isDigit(definition.name.charCodeAt(1))) ||
-            seen.has(definition)) {
-            continue;
+    for (const definition of parsed.moduleDefinitions.values()) {
+        if (!seen.has(definition)) {
+            seen.add(definition);
+            result.push(definition);
         }
-        seen.add(definition);
-        result.push(definition);
     }
     return result;
 }
@@ -1385,7 +1621,7 @@ export function resolveSymbol(
 }
 
 /**
- * Get references for a resolved symbol using the keyed reference index.
+ * Get references for a resolved symbol.
  */
 export function getReferencesForSymbol(
     parsed: ParsedDocument,
