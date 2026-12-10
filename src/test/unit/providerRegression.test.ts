@@ -652,6 +652,26 @@ define i32 @unused(i32 %0, i32) {
         assert.throws(() => rename.prepareRename(doc, new vscodeMock.Position(1, 3), activeToken), /Cannot rename/);
     });
 
+    it('should return nothing from every provider when cancelled', () => {
+        const doc = createMockDocument(EVERY_KIND);
+        const cancelledToken = { isCancellationRequested: true } as any;
+
+        for (const [line, character] of [[13, 11], [3, 20], [5, 31]]) {
+            const position = new vscodeMock.Position(line, character);
+            assert.strictEqual(new LLVMIRDefinitionProvider().provideDefinition(doc, position, cancelledToken), null);
+            assert.strictEqual(
+                new LLVMIRReferenceProvider().provideReferences(doc, position, { includeDeclaration: true }, cancelledToken),
+                null
+            );
+            assert.strictEqual(
+                new LLVMIRDocumentHighlightProvider().provideDocumentHighlights(doc, position, cancelledToken),
+                null
+            );
+            assert.strictEqual(new LLVMIRHoverProvider().provideHover(doc, position, cancelledToken), null);
+        }
+        assert.strictEqual(definitionText(doc, 13, 11), '7:2:%y', 'A cancelled request leaves nothing behind');
+    });
+
     it('should only highlight numbered metadata uses', () => {
         const doc = createMockDocument(`define void @test(ptr %p) !custom !5 {
   %v = load i32, ptr %p, align 4, !my.kind !6
