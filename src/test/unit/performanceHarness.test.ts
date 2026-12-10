@@ -91,7 +91,7 @@ describe('LLVM IR Performance Harness', () => {
             parsed = parseDocument(doc);
         });
         assert.ok(parsed, 'Parser should produce a parsed document');
-        assert.ok(parsed!.referencesByKey.size > 0, 'Parser should populate reference indexes');
+        assert.strictEqual(parsed!.functionScopes.length, 80, 'Parser should find every function');
 
         clearCache(doc.uri);
         const symbolMs = measure('getSymbolAndParsedDocument cold', () => {

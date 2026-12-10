@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import {
-    getSymbolKey,
+    getDefinition,
+    getModuleDefinitions,
     parseDocument,
     SymbolKind,
     SymbolDefinition,
@@ -24,20 +25,14 @@ export class LLVMIRDocumentSymbolProvider implements vscode.DocumentSymbolProvid
         const metadata: SymbolDefinition[] = [];
         const attributes: SymbolDefinition[] = [];
 
-        // A function's definition is stored under both its function and global keys.
-        const seenFunctions = new Set<SymbolDefinition>();
-
-        for (const def of parsed.definitions.values()) {
+        for (const def of getModuleDefinitions(parsed)) {
             switch (def.kind) {
                 case SymbolKind.Function:
-                    if (!seenFunctions.has(def)) {
-                        seenFunctions.add(def);
-                        functions.push(def);
-                    }
+                    functions.push(def);
                     break;
                 case SymbolKind.GlobalValue:
                     // Skip if it's also registered as a function
-                    if (!parsed.definitions.has(getSymbolKey(SymbolKind.Function, def.name))) {
+                    if (!getDefinition(parsed, SymbolKind.Function, def.name)) {
                         globals.push(def);
                     }
                     break;
@@ -45,15 +40,11 @@ export class LLVMIRDocumentSymbolProvider implements vscode.DocumentSymbolProvid
                     types.push(def);
                     break;
                 case SymbolKind.Metadata:
-                    // Only include named metadata, not numbered
-                    if (!/^![0-9]/.test(def.name)) {
-                        metadata.push(def);
-                    }
+                    metadata.push(def);
                     break;
                 case SymbolKind.AttributeGroup:
                     attributes.push(def);
                     break;
-                // Skip local values and labels for document outline
             }
         }
 

@@ -12,10 +12,11 @@ import * as path from 'path';
 // Import parser - vscode is mocked by setup.ts
 import {
     MAX_CACHED_DOCUMENTS,
-    ParsedDocument,
     SymbolKind,
-    SymbolReference,
     parseDocument,
+    getDefinition,
+    getModuleDefinitions,
+    getReferences,
     getSymbolAtPosition,
     getSymbolKey,
 } from '../../llvmIrParser';
@@ -24,15 +25,6 @@ import {
 // Note: setup.js is copied to out/test/ during test run (see package.json test:unit script)
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { vscodeMock } = require('../setup.js');
-
-function referencesTo(
-    parsed: ParsedDocument,
-    kind: SymbolKind,
-    name: string,
-    functionName?: string
-): readonly SymbolReference[] {
-    return parsed.referencesByKey.get(getSymbolKey(kind, name, functionName)) ?? [];
-}
 
 /**
  * Ranges as sorted `line:character:text` strings.
@@ -103,7 +95,7 @@ entry:
                 const doc = createMockDocument(content);
                 const parsed = parseDocument(doc);
 
-                const funcDef = parsed.definitions.get(getSymbolKey(SymbolKind.Function, '@main'));
+                const funcDef = getDefinition(parsed, SymbolKind.Function, '@main');
                 assert.ok(funcDef, 'Function @main should be defined');
                 assert.strictEqual(funcDef.name, '@main');
                 assert.strictEqual(funcDef.kind, SymbolKind.Function);
@@ -119,15 +111,15 @@ entry:
                 const parsed = parseDocument(doc);
 
                 // Check function is parsed
-                const funcDef = parsed.definitions.get(getSymbolKey(SymbolKind.Function, '@add'));
+                const funcDef = getDefinition(parsed, SymbolKind.Function, '@add');
                 assert.ok(funcDef, 'Function @add should be defined');
 
                 // Check parameters are parsed as local values
-                const paramA = parsed.definitions.get(getSymbolKey(SymbolKind.LocalValue, '%a', '@add'));
+                const paramA = getDefinition(parsed, SymbolKind.LocalValue, '%a', '@add');
                 assert.ok(paramA, 'Parameter %a should be defined');
                 assert.strictEqual(paramA.detail, 'parameter %a');
 
-                const paramB = parsed.definitions.get(getSymbolKey(SymbolKind.LocalValue, '%b', '@add'));
+                const paramB = getDefinition(parsed, SymbolKind.LocalValue, '%b', '@add');
                 assert.ok(paramB, 'Parameter %b should be defined');
             });
 
@@ -140,14 +132,14 @@ entry:
                 const parsed = parseDocument(doc);
 
                 // Function should be parsed
-                const funcDef = parsed.definitions.get(getSymbolKey(SymbolKind.Function, '@test_addrspace'));
+                const funcDef = getDefinition(parsed, SymbolKind.Function, '@test_addrspace');
                 assert.ok(funcDef, 'Function @test_addrspace should be defined');
 
                 // Parameters with addrspace should be parsed correctly
-                const globalParam = parsed.definitions.get(getSymbolKey(SymbolKind.LocalValue, '%global', '@test_addrspace'));
+                const globalParam = getDefinition(parsed, SymbolKind.LocalValue, '%global', '@test_addrspace');
                 assert.ok(globalParam, 'Parameter %global with addrspace(1) should be defined');
 
-                const localParam = parsed.definitions.get(getSymbolKey(SymbolKind.LocalValue, '%local', '@test_addrspace'));
+                const localParam = getDefinition(parsed, SymbolKind.LocalValue, '%local', '@test_addrspace');
                 assert.ok(localParam, 'Parameter %local with addrspace(3) should be defined');
             });
 
@@ -162,7 +154,7 @@ bb:
                 // All parameters should be parsed
                 const params = ['%A', '%B', '%C', '%IndexVecPtr', '%IndexVecOutPtr', '%out'];
                 for (const param of params) {
-                    const def = parsed.definitions.get(getSymbolKey(SymbolKind.LocalValue, param, '@test_swmmac'));
+                    const def = getDefinition(parsed, SymbolKind.LocalValue, param, '@test_swmmac');
                     assert.ok(def, `Parameter ${param} should be defined`);
                 }
             });
@@ -175,10 +167,10 @@ entry:
                 const doc = createMockDocument(content);
                 const parsed = parseDocument(doc);
 
-                const ptrParam = parsed.definitions.get(getSymbolKey(SymbolKind.LocalValue, '%ptr', '@complex_types'));
+                const ptrParam = getDefinition(parsed, SymbolKind.LocalValue, '%ptr', '@complex_types');
                 assert.ok(ptrParam, 'Parameter %ptr should be defined');
 
-                const structParam = parsed.definitions.get(getSymbolKey(SymbolKind.LocalValue, '%struct', '@complex_types'));
+                const structParam = getDefinition(parsed, SymbolKind.LocalValue, '%struct', '@complex_types');
                 assert.ok(structParam, 'Parameter %struct should be defined');
             });
 
@@ -195,17 +187,17 @@ entry:
                 const parsed = parseDocument(doc);
 
                 // The type should be defined as a NamedType
-                const typeDef = parsed.definitions.get(getSymbolKey(SymbolKind.NamedType, '%"struct.MyType"'));
+                const typeDef = getDefinition(parsed, SymbolKind.NamedType, '%"struct.MyType"');
                 assert.ok(typeDef, 'Type %"struct.MyType" should be defined');
                 assert.strictEqual(typeDef.kind, SymbolKind.NamedType);
 
                 // The actual parameter %0 should be defined
-                const param0 = parsed.definitions.get(getSymbolKey(SymbolKind.LocalValue, '%0', '@test_byref'));
+                const param0 = getDefinition(parsed, SymbolKind.LocalValue, '%0', '@test_byref');
                 assert.ok(param0, 'Parameter %0 should be defined');
                 assert.strictEqual(param0.detail, 'parameter %0');
 
                 // The type reference inside byref() should NOT be registered as a parameter
-                const wrongParam = parsed.definitions.get(getSymbolKey(SymbolKind.LocalValue, '%"struct.MyType"', '@test_byref'));
+                const wrongParam = getDefinition(parsed, SymbolKind.LocalValue, '%"struct.MyType"', '@test_byref');
                 assert.strictEqual(wrongParam, undefined, 'Type reference inside byref() should NOT be a parameter');
             });
 
@@ -221,15 +213,15 @@ entry:
                 const parsed = parseDocument(doc);
 
                 // The type should be defined
-                const typeDef = parsed.definitions.get(getSymbolKey(SymbolKind.NamedType, '%"struct.ns::MyClass"'));
+                const typeDef = getDefinition(parsed, SymbolKind.NamedType, '%"struct.ns::MyClass"');
                 assert.ok(typeDef, 'Type %"struct.ns::MyClass" should be defined');
 
                 // The actual parameter %args should be defined
-                const argsParam = parsed.definitions.get(getSymbolKey(SymbolKind.LocalValue, '%args', '@kernel'));
+                const argsParam = getDefinition(parsed, SymbolKind.LocalValue, '%args', '@kernel');
                 assert.ok(argsParam, 'Parameter %args should be defined');
 
                 // Type reference should NOT be a parameter
-                const wrongParam = parsed.definitions.get(getSymbolKey(SymbolKind.LocalValue, '%"struct.ns::MyClass"', '@kernel'));
+                const wrongParam = getDefinition(parsed, SymbolKind.LocalValue, '%"struct.ns::MyClass"', '@kernel');
                 assert.strictEqual(wrongParam, undefined, 'Type reference should NOT be a parameter');
             });
 
@@ -244,14 +236,14 @@ entry:
                 const parsed = parseDocument(doc);
 
                 // Actual parameters should be defined
-                const resultParam = parsed.definitions.get(getSymbolKey(SymbolKind.LocalValue, '%result', '@returns_struct'));
+                const resultParam = getDefinition(parsed, SymbolKind.LocalValue, '%result', '@returns_struct');
                 assert.ok(resultParam, 'Parameter %result should be defined');
 
-                const inputParam = parsed.definitions.get(getSymbolKey(SymbolKind.LocalValue, '%input', '@returns_struct'));
+                const inputParam = getDefinition(parsed, SymbolKind.LocalValue, '%input', '@returns_struct');
                 assert.ok(inputParam, 'Parameter %input should be defined');
 
                 // Type reference should NOT be a parameter
-                const wrongParam = parsed.definitions.get(getSymbolKey(SymbolKind.LocalValue, '%struct.Result', '@returns_struct'));
+                const wrongParam = getDefinition(parsed, SymbolKind.LocalValue, '%struct.Result', '@returns_struct');
                 assert.strictEqual(wrongParam, undefined, 'Type reference in sret() should NOT be a parameter');
             });
         });
@@ -267,11 +259,11 @@ entry:
                 const doc = createMockDocument(content);
                 const parsed = parseDocument(doc);
 
-                const xDef = parsed.definitions.get(getSymbolKey(SymbolKind.LocalValue, '%x', '@test'));
+                const xDef = getDefinition(parsed, SymbolKind.LocalValue, '%x', '@test');
                 assert.ok(xDef, 'Local value %x should be defined');
                 assert.strictEqual(xDef.functionName, '@test');
 
-                const yDef = parsed.definitions.get(getSymbolKey(SymbolKind.LocalValue, '%y', '@test'));
+                const yDef = getDefinition(parsed, SymbolKind.LocalValue, '%y', '@test');
                 assert.ok(yDef, 'Local value %y should be defined');
             });
 
@@ -285,10 +277,10 @@ entry:
                 const doc = createMockDocument(content);
                 const parsed = parseDocument(doc);
 
-                const def0 = parsed.definitions.get(getSymbolKey(SymbolKind.LocalValue, '%0', '@test'));
+                const def0 = getDefinition(parsed, SymbolKind.LocalValue, '%0', '@test');
                 assert.ok(def0, 'Local value %0 should be defined');
 
-                const def1 = parsed.definitions.get(getSymbolKey(SymbolKind.LocalValue, '%1', '@test'));
+                const def1 = getDefinition(parsed, SymbolKind.LocalValue, '%1', '@test');
                 assert.ok(def1, 'Local value %1 should be defined');
             });
         });
@@ -308,14 +300,14 @@ exit:
                 const doc = createMockDocument(content);
                 const parsed = parseDocument(doc);
 
-                const entryLabel = parsed.definitions.get(getSymbolKey(SymbolKind.Label, 'entry', '@test'));
+                const entryLabel = getDefinition(parsed, SymbolKind.Label, 'entry', '@test');
                 assert.ok(entryLabel, 'Label entry should be defined');
                 assert.strictEqual(entryLabel.functionName, '@test');
 
-                const loopLabel = parsed.definitions.get(getSymbolKey(SymbolKind.Label, 'loop', '@test'));
+                const loopLabel = getDefinition(parsed, SymbolKind.Label, 'loop', '@test');
                 assert.ok(loopLabel, 'Label loop should be defined');
 
-                const exitLabel = parsed.definitions.get(getSymbolKey(SymbolKind.Label, 'exit', '@test'));
+                const exitLabel = getDefinition(parsed, SymbolKind.Label, 'exit', '@test');
                 assert.ok(exitLabel, 'Label exit should be defined');
             });
 
@@ -333,10 +325,10 @@ for.end:
                 const doc = createMockDocument(content);
                 const parsed = parseDocument(doc);
 
-                const condLabel = parsed.definitions.get(getSymbolKey(SymbolKind.Label, 'for.cond', '@test'));
+                const condLabel = getDefinition(parsed, SymbolKind.Label, 'for.cond', '@test');
                 assert.ok(condLabel, 'Label for.cond should be defined');
 
-                const bodyLabel = parsed.definitions.get(getSymbolKey(SymbolKind.Label, 'for.body', '@test'));
+                const bodyLabel = getDefinition(parsed, SymbolKind.Label, 'for.body', '@test');
                 assert.ok(bodyLabel, 'Label for.body should be defined');
             });
         });
@@ -348,10 +340,10 @@ for.end:
                 const doc = createMockDocument(content);
                 const parsed = parseDocument(doc);
 
-                const globalVar = parsed.definitions.get(getSymbolKey(SymbolKind.GlobalValue, '@global_var'));
+                const globalVar = getDefinition(parsed, SymbolKind.GlobalValue, '@global_var');
                 assert.ok(globalVar, 'Global @global_var should be defined');
 
-                const strConst = parsed.definitions.get(getSymbolKey(SymbolKind.GlobalValue, '@.str'));
+                const strConst = getDefinition(parsed, SymbolKind.GlobalValue, '@.str');
                 assert.ok(strConst, 'Global @.str should be defined');
             });
 
@@ -360,7 +352,7 @@ for.end:
                 const doc = createMockDocument(content);
                 const parsed = parseDocument(doc);
 
-                const external = parsed.definitions.get(getSymbolKey(SymbolKind.GlobalValue, '@external'));
+                const external = getDefinition(parsed, SymbolKind.GlobalValue, '@external');
                 assert.ok(external, 'External global @external should be defined');
             });
         });
@@ -372,11 +364,11 @@ for.end:
                 const doc = createMockDocument(content);
                 const parsed = parseDocument(doc);
 
-                const point = parsed.definitions.get(getSymbolKey(SymbolKind.NamedType, '%struct.Point'));
+                const point = getDefinition(parsed, SymbolKind.NamedType, '%struct.Point');
                 assert.ok(point, 'Type %struct.Point should be defined');
                 assert.strictEqual(point.kind, SymbolKind.NamedType);
 
-                const node = parsed.definitions.get(getSymbolKey(SymbolKind.NamedType, '%struct.Node'));
+                const node = getDefinition(parsed, SymbolKind.NamedType, '%struct.Node');
                 assert.ok(node, 'Type %struct.Node should be defined');
             });
 
@@ -385,7 +377,7 @@ for.end:
                 const doc = createMockDocument(content);
                 const parsed = parseDocument(doc);
 
-                const opaque = parsed.definitions.get(getSymbolKey(SymbolKind.NamedType, '%opaque'));
+                const opaque = getDefinition(parsed, SymbolKind.NamedType, '%opaque');
                 assert.ok(opaque, 'Type %opaque should be defined');
             });
         });
@@ -400,16 +392,16 @@ for.end:
                 const doc = createMockDocument(content);
                 const parsed = parseDocument(doc);
 
-                const moduleFlags = parsed.definitions.get(getSymbolKey(SymbolKind.Metadata, '!llvm.module.flags'));
+                const moduleFlags = getDefinition(parsed, SymbolKind.Metadata, '!llvm.module.flags');
                 assert.ok(moduleFlags, 'Dotted metadata !llvm.module.flags should be defined');
 
-                const ident = parsed.definitions.get(getSymbolKey(SymbolKind.Metadata, '!llvm.ident'));
+                const ident = getDefinition(parsed, SymbolKind.Metadata, '!llvm.ident');
                 assert.ok(ident, 'Dotted metadata !llvm.ident should be defined');
 
-                const meta0 = parsed.definitions.get(getSymbolKey(SymbolKind.Metadata, '!0'));
+                const meta0 = getDefinition(parsed, SymbolKind.Metadata, '!0');
                 assert.ok(meta0, 'Metadata !0 should be defined');
 
-                const meta1 = parsed.definitions.get(getSymbolKey(SymbolKind.Metadata, '!1'));
+                const meta1 = getDefinition(parsed, SymbolKind.Metadata, '!1');
                 assert.ok(meta1, 'Metadata !1 should be defined');
             });
         });
@@ -421,10 +413,10 @@ attributes #1 = { nounwind readnone }`;
                 const doc = createMockDocument(content);
                 const parsed = parseDocument(doc);
 
-                const attr0 = parsed.definitions.get(getSymbolKey(SymbolKind.AttributeGroup, '#0'));
+                const attr0 = getDefinition(parsed, SymbolKind.AttributeGroup, '#0');
                 assert.ok(attr0, 'Attribute group #0 should be defined');
 
-                const attr1 = parsed.definitions.get(getSymbolKey(SymbolKind.AttributeGroup, '#1'));
+                const attr1 = getDefinition(parsed, SymbolKind.AttributeGroup, '#1');
                 assert.ok(attr1, 'Attribute group #1 should be defined');
             });
         });
@@ -436,10 +428,10 @@ declare ptr @malloc(i64)`;
                 const doc = createMockDocument(content);
                 const parsed = parseDocument(doc);
 
-                const printf = parsed.definitions.get(getSymbolKey(SymbolKind.Function, '@printf'));
+                const printf = getDefinition(parsed, SymbolKind.Function, '@printf');
                 assert.ok(printf, 'Declaration @printf should be defined');
 
-                const malloc = parsed.definitions.get(getSymbolKey(SymbolKind.Function, '@malloc'));
+                const malloc = getDefinition(parsed, SymbolKind.Function, '@malloc');
                 assert.ok(malloc, 'Declaration @malloc should be defined');
             });
         });
@@ -454,10 +446,10 @@ declare ptr @malloc(i64)`;
                 const doc = createMockDocument(content);
                 const parsed = parseDocument(doc);
 
-                const globalRefs = referencesTo(parsed, SymbolKind.GlobalValue, '@global_var');
+                const globalRefs = getReferences(parsed, SymbolKind.GlobalValue, '@global_var');
                 assert.deepStrictEqual(rangeTexts(doc, globalRefs), ['1:23:@global_var']);
 
-                const funcRefs = referencesTo(parsed, SymbolKind.GlobalValue, '@other_func');
+                const funcRefs = getReferences(parsed, SymbolKind.GlobalValue, '@other_func');
                 assert.deepStrictEqual(rangeTexts(doc, funcRefs), ['2:12:@other_func']);
             });
 
@@ -471,12 +463,12 @@ entry:
                 const doc = createMockDocument(content);
                 const parsed = parseDocument(doc);
 
-                const xRefs = referencesTo(parsed, SymbolKind.LocalValue, '%x', '@test');
+                const xRefs = getReferences(parsed, SymbolKind.LocalValue, '%x', '@test');
                 assert.deepStrictEqual(rangeTexts(doc, xRefs), ['2:2:%x', '3:15:%x']);
 
-                const yRefs = referencesTo(parsed, SymbolKind.LocalValue, '%y', '@test');
+                const yRefs = getReferences(parsed, SymbolKind.LocalValue, '%y', '@test');
                 assert.deepStrictEqual(rangeTexts(doc, yRefs), ['3:2:%y', '4:10:%y']);
-                assert.deepStrictEqual(referencesTo(parsed, SymbolKind.LocalValue, '%x'), [], 'Locals are only indexed per function');
+                assert.deepStrictEqual(getReferences(parsed, SymbolKind.LocalValue, '%x'), [], 'Locals are only indexed per function');
             });
 
             it('should parse metadata references', () => {
@@ -487,7 +479,7 @@ entry:
                 const doc = createMockDocument(content);
                 const parsed = parseDocument(doc);
 
-                const metaRefs = referencesTo(parsed, SymbolKind.Metadata, '!5');
+                const metaRefs = getReferences(parsed, SymbolKind.Metadata, '!5');
                 assert.deepStrictEqual(rangeTexts(doc, metaRefs), ['0:25:!5'], 'The definition is not a reference');
             });
 
@@ -505,11 +497,11 @@ entry:
                 const doc = createMockDocument(content);
                 const parsed = parseDocument(doc);
 
-                assert.strictEqual(referencesTo(parsed, SymbolKind.Metadata, '!0').length, 3);
-                assert.strictEqual(referencesTo(parsed, SymbolKind.Metadata, '!1').length, 2);
+                assert.strictEqual(getReferences(parsed, SymbolKind.Metadata, '!0').length, 3);
+                assert.strictEqual(getReferences(parsed, SymbolKind.Metadata, '!1').length, 2);
                 for (const name of ['!llvm.module.flags', '!llvm.ident', '!custom', '!my.kind']) {
                     assert.strictEqual(
-                        referencesTo(parsed, SymbolKind.Metadata, name).length,
+                        getReferences(parsed, SymbolKind.Metadata, name).length,
                         0,
                         `${name} cannot be referenced`
                     );
@@ -528,7 +520,7 @@ attributes #0 = { nounwind }`;
                 const doc = createMockDocument(content);
                 const parsed = parseDocument(doc);
 
-                const attrRefs = referencesTo(parsed, SymbolKind.AttributeGroup, '#0');
+                const attrRefs = getReferences(parsed, SymbolKind.AttributeGroup, '#0');
                 assert.deepStrictEqual(rangeTexts(doc, attrRefs), ['0:20:#0', '3:11:#0']);
             });
         });
@@ -742,8 +734,8 @@ describe('Edge Cases', () => {
         const doc = createMockDocument('');
         const parsed = parseDocument(doc);
 
-        assert.strictEqual(parsed.definitions.size, 0);
-        assert.strictEqual(parsed.referencesByKey.size, 0);
+        assert.deepStrictEqual(getModuleDefinitions(parsed), []);
+        assert.strictEqual(parsed.functionScopes.length, 0);
     });
 
     it('should handle document with only comments', () => {
@@ -753,8 +745,8 @@ describe('Edge Cases', () => {
         const doc = createMockDocument(content);
         const parsed = parseDocument(doc);
 
-        assert.strictEqual(parsed.definitions.size, 0);
-        assert.strictEqual(parsed.referencesByKey.size, 0);
+        assert.deepStrictEqual(getModuleDefinitions(parsed), []);
+        assert.strictEqual(parsed.functionScopes.length, 0);
     });
 
     it('should handle quoted identifiers', () => {
@@ -765,10 +757,10 @@ define void @"function with spaces"() {
         const doc = createMockDocument(content);
         const parsed = parseDocument(doc);
 
-        const globalDef = parsed.definitions.get(getSymbolKey(SymbolKind.GlobalValue, '@"complex name with spaces"'));
+        const globalDef = getDefinition(parsed, SymbolKind.GlobalValue, '@"complex name with spaces"');
         assert.ok(globalDef, 'Quoted global should be defined');
 
-        const funcDef = parsed.definitions.get(getSymbolKey(SymbolKind.Function, '@"function with spaces"'));
+        const funcDef = getDefinition(parsed, SymbolKind.Function, '@"function with spaces"');
         assert.ok(funcDef, 'Quoted function should be defined');
     });
 
@@ -780,10 +772,10 @@ define void @"function with spaces"() {
         const doc = createMockDocument(content);
         const parsed = parseDocument(doc);
 
-        const funcDef = parsed.definitions.get(getSymbolKey(SymbolKind.Function, '@long_vector_func'));
+        const funcDef = getDefinition(parsed, SymbolKind.Function, '@long_vector_func');
         assert.ok(funcDef, 'Function with long type should be defined');
 
-        const paramDef = parsed.definitions.get(getSymbolKey(SymbolKind.LocalValue, '%input', '@long_vector_func'));
+        const paramDef = getDefinition(parsed, SymbolKind.LocalValue, '%input', '@long_vector_func');
         assert.ok(paramDef, 'Parameter in function with long type should be defined');
     });
 
@@ -792,11 +784,11 @@ define void @"function with spaces"() {
         const doc = createMockDocument(content);
         const parsed = parseDocument(doc);
 
-        const entry = parsed.definitions.get(getSymbolKey(SymbolKind.Label, 'entry', '@test'));
+        const entry = getDefinition(parsed, SymbolKind.Label, 'entry', '@test');
         assert.ok(entry, 'Indented CRLF label entry should be defined');
         assert.strictEqual(entry.selectionRange.start.character, 2);
 
-        const exit = parsed.definitions.get(getSymbolKey(SymbolKind.Label, 'exit', '@test'));
+        const exit = getDefinition(parsed, SymbolKind.Label, 'exit', '@test');
         assert.ok(exit, 'Indented CRLF label exit should be defined');
     });
 
@@ -809,11 +801,11 @@ entry:
         const doc = createMockDocument(content);
         const parsed = parseDocument(doc);
 
-        assert.ok(parsed.definitions.get(getSymbolKey(SymbolKind.NamedType, '%struct.T')));
-        assert.ok(parsed.definitions.get(getSymbolKey(SymbolKind.LocalValue, '%p', '@typed')));
-        assert.ok(parsed.definitions.get(getSymbolKey(SymbolKind.LocalValue, '%0', '@typed')));
+        assert.ok(getDefinition(parsed, SymbolKind.NamedType, '%struct.T'));
+        assert.ok(getDefinition(parsed, SymbolKind.LocalValue, '%p', '@typed'));
+        assert.ok(getDefinition(parsed, SymbolKind.LocalValue, '%0', '@typed'));
         assert.strictEqual(
-            parsed.definitions.get(getSymbolKey(SymbolKind.LocalValue, '%struct.T', '@typed')),
+            getDefinition(parsed, SymbolKind.LocalValue, '%struct.T', '@typed'),
             undefined,
             'Named type %struct.T should not be registered as a local parameter'
         );
@@ -828,10 +820,10 @@ entry:
         const doc = createMockDocument(content);
         const parsed = parseDocument(doc);
 
-        assert.strictEqual(referencesTo(parsed, SymbolKind.GlobalValue, '@not_global').length, 0);
-        assert.strictEqual(referencesTo(parsed, SymbolKind.GlobalValue, '@comment_global').length, 0);
-        assert.strictEqual(referencesTo(parsed, SymbolKind.LocalValue, '%comment_local', '@test').length, 0);
-        assert.strictEqual(referencesTo(parsed, SymbolKind.Metadata, '!comment.meta').length, 0);
+        assert.strictEqual(getReferences(parsed, SymbolKind.GlobalValue, '@not_global').length, 0);
+        assert.strictEqual(getReferences(parsed, SymbolKind.GlobalValue, '@comment_global').length, 0);
+        assert.strictEqual(getReferences(parsed, SymbolKind.LocalValue, '%comment_local', '@test').length, 0);
+        assert.strictEqual(getReferences(parsed, SymbolKind.Metadata, '!comment.meta').length, 0);
     });
 
     it('should parse alias, ifunc, and comdat definitions', () => {
@@ -841,8 +833,8 @@ entry:
         const doc = createMockDocument(content);
         const parsed = parseDocument(doc);
 
-        assert.ok(parsed.definitions.get(getSymbolKey(SymbolKind.Comdat, '$c')), 'Comdat should be defined');
-        assert.ok(parsed.definitions.get(getSymbolKey(SymbolKind.GlobalValue, '@aliased')), 'Alias should be defined');
-        assert.ok(parsed.definitions.get(getSymbolKey(SymbolKind.GlobalValue, '@resolver')), 'IFUNC should be defined');
+        assert.ok(getDefinition(parsed, SymbolKind.Comdat, '$c'), 'Comdat should be defined');
+        assert.ok(getDefinition(parsed, SymbolKind.GlobalValue, '@aliased'), 'Alias should be defined');
+        assert.ok(getDefinition(parsed, SymbolKind.GlobalValue, '@resolver'), 'IFUNC should be defined');
     });
 });

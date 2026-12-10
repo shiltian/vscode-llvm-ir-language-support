@@ -1290,25 +1290,69 @@ export function getRawSymbolAtPosition(
 }
 
 /**
+ * The definition of a symbol. Locals and labels are looked up in the function they
+ * belong to.
+ */
+export function getDefinition(
+    parsed: ParsedDocument,
+    kind: SymbolKind,
+    name: string,
+    functionName?: string
+): SymbolDefinition | undefined {
+    return parsed.definitions.get(getSymbolKey(kind, name, functionName));
+}
+
+/**
+ * The uses of a symbol, which can include the name in its definition. Locals are looked
+ * up in the function they belong to, and labels are used as `%label` locals.
+ */
+export function getReferences(
+    parsed: ParsedDocument,
+    kind: SymbolKind,
+    name: string,
+    functionName?: string
+): readonly SymbolReference[] {
+    return parsed.referencesByKey.get(getSymbolKey(kind, name, functionName)) ?? [];
+}
+
+/**
+ * The definitions of functions and of everything outside them except numbered metadata,
+ * each once and in document order.
+ */
+export function getModuleDefinitions(parsed: ParsedDocument): SymbolDefinition[] {
+    const seen = new Set<SymbolDefinition>();
+    const result: SymbolDefinition[] = [];
+    for (const definition of parsed.definitions.values()) {
+        if (definition.kind === SymbolKind.LocalValue || definition.kind === SymbolKind.Label ||
+            (definition.kind === SymbolKind.Metadata && isDigit(definition.name.charCodeAt(1))) ||
+            seen.has(definition)) {
+            continue;
+        }
+        seen.add(definition);
+        result.push(definition);
+    }
+    return result;
+}
+
+/**
  * Resolve a cursor symbol to the definition kind used by providers.
  */
 export function resolveSymbol(
     parsed: ParsedDocument,
     symbol: SymbolAtPosition
 ): ResolvedSymbol {
-    const { definitions } = parsed;
     const { kind, name, functionName } = symbol;
 
     // For local values and labels, look up with function scope
     if ((kind === SymbolKind.LocalValue || kind === SymbolKind.Label) && functionName) {
-        const definition = definitions.get(getSymbolKey(kind, name, functionName));
+        const definition = getDefinition(parsed, kind, name, functionName);
         if (definition || kind === SymbolKind.Label) {
             return { definition, actualName: name, actualKind: kind };
         }
 
         // Labels are defined without the % prefix
         const labelName = name.substring(1);
-        const label = definitions.get(getSymbolKey(SymbolKind.Label, labelName, functionName));
+        const label = getDefinition(parsed, SymbolKind.Label, labelName, functionName);
         if (label) {
             return { definition: label, actualName: labelName, actualKind: SymbolKind.Label };
         }
@@ -1316,14 +1360,14 @@ export function resolveSymbol(
     }
 
     // Try exact match first
-    let definition = definitions.get(getSymbolKey(kind, name));
+    let definition = getDefinition(parsed, kind, name);
     if (definition) {
         return { definition, actualName: name, actualKind: kind };
     }
 
     // Outside functions, %name can only be a type
     if (kind === SymbolKind.LocalValue) {
-        definition = definitions.get(getSymbolKey(SymbolKind.NamedType, name));
+        definition = getDefinition(parsed, SymbolKind.NamedType, name);
         if (definition) {
             return { definition, actualName: name, actualKind: SymbolKind.NamedType };
         }
@@ -1331,7 +1375,7 @@ export function resolveSymbol(
 
     // If it's a GlobalValue, try Function
     if (kind === SymbolKind.GlobalValue) {
-        definition = definitions.get(getSymbolKey(SymbolKind.Function, name));
+        definition = getDefinition(parsed, SymbolKind.Function, name);
         if (definition) {
             return { definition, actualName: name, actualKind: SymbolKind.Function };
         }
@@ -1348,23 +1392,19 @@ export function getReferencesForSymbol(
     symbol: SymbolAtPosition,
     resolved: ResolvedSymbol = resolveSymbol(parsed, symbol)
 ): readonly SymbolReference[] {
-    // Never copy with push(...refs): a symbol can have more references than the stack
-    // can hold as call arguments.
-    const indexed = (key: string): readonly SymbolReference[] => parsed.referencesByKey.get(key) ?? [];
-
     if (resolved.actualKind === SymbolKind.LocalValue && symbol.functionName) {
-        return indexed(getSymbolKey(symbol.kind, symbol.name, symbol.functionName));
+        return getReferences(parsed, symbol.kind, symbol.name, symbol.functionName);
     }
 
     if (resolved.actualKind === SymbolKind.Label && symbol.functionName) {
-        return indexed(getSymbolKey(SymbolKind.LocalValue, `%${resolved.actualName}`, symbol.functionName));
+        return getReferences(parsed, SymbolKind.LocalValue, `%${resolved.actualName}`, symbol.functionName);
     }
 
     if (resolved.actualKind === SymbolKind.NamedType) {
-        return indexed(getSymbolKey(SymbolKind.NamedType, symbol.name));
+        return getReferences(parsed, SymbolKind.NamedType, symbol.name);
     }
 
-    return indexed(getSymbolKey(symbol.kind, symbol.name));
+    return getReferences(parsed, symbol.kind, symbol.name);
 }
 
 /**

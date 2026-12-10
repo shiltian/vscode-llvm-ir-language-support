@@ -1,8 +1,9 @@
 import * as vscode from 'vscode';
 import {
+    getDefinition,
+    getReferences,
     getReferencesForSymbol,
     getSymbolAndParsedDocument,
-    getSymbolKey,
     ParsedDocument,
     resolveSymbol,
     SymbolDefinition,
@@ -88,20 +89,20 @@ function getImplicitComdatLocations(
     newName: string
 ): { range: vscode.Range; fullName: string }[] {
     const comdat = '$' + globalName.substring(1);
-    const references = parsed.referencesByKey.get(getSymbolKey(SymbolKind.Comdat, comdat)) ?? [];
+    const references = getReferences(parsed, SymbolKind.Comdat, comdat);
     if (!references.some(ref => ref.implicit)) {
         return [];
     }
 
     const newComdat = '$' + (isQuotedIdentifier(globalName) ? `"${newName}"` : newName);
-    if (newComdat !== comdat && parsed.definitions.has(getSymbolKey(SymbolKind.Comdat, newComdat))) {
+    if (newComdat !== comdat && getDefinition(parsed, SymbolKind.Comdat, newComdat)) {
         throw new Error(`Comdat ${newComdat} already exists`);
     }
 
     const locations = references
         .filter(ref => !ref.implicit)
         .map(ref => ({ range: ref.range, fullName: ref.name }));
-    const definition = parsed.definitions.get(getSymbolKey(SymbolKind.Comdat, comdat));
+    const definition = getDefinition(parsed, SymbolKind.Comdat, comdat);
     if (definition) {
         locations.push({ range: definition.selectionRange, fullName: definition.name });
     }
@@ -120,27 +121,24 @@ function validateNameIsFree(
     definition: SymbolDefinition | undefined,
     functionName: string | undefined
 ): void {
-    const keys: string[] = [];
+    const candidates: [SymbolKind, string][] = [];
     for (const name of [newName, `"${newName}"`]) {
         switch (kind) {
             case SymbolKind.LocalValue:
             case SymbolKind.Label:
-                keys.push(
-                    getSymbolKey(SymbolKind.LocalValue, `%${name}`, functionName),
-                    getSymbolKey(SymbolKind.Label, name, functionName)
-                );
+                candidates.push([SymbolKind.LocalValue, `%${name}`], [SymbolKind.Label, name]);
                 break;
             case SymbolKind.GlobalValue:
             case SymbolKind.Function:
-                keys.push(getSymbolKey(SymbolKind.GlobalValue, `@${name}`), getSymbolKey(SymbolKind.Function, `@${name}`));
+                candidates.push([SymbolKind.GlobalValue, `@${name}`], [SymbolKind.Function, `@${name}`]);
                 break;
             default:
-                keys.push(getSymbolKey(kind, getSymbolPrefix(kind, name) + name));
+                candidates.push([kind, getSymbolPrefix(kind, name) + name]);
         }
     }
 
-    for (const key of keys) {
-        const existing = parsed.definitions.get(key);
+    for (const [candidateKind, candidateName] of candidates) {
+        const existing = getDefinition(parsed, candidateKind, candidateName, functionName);
         if (existing && existing !== definition) {
             throw new Error(`${existing.name} already exists`);
         }
@@ -214,12 +212,12 @@ function validateNumberingIsKept(
 
     for (let next = Number(number) + 1; ; next++) {
         const name = String(next);
-        const following = parsed.definitions.get(getSymbolKey(SymbolKind.LocalValue, `%${name}`, functionName)) ??
-            parsed.definitions.get(getSymbolKey(SymbolKind.Label, name, functionName));
+        const following = getDefinition(parsed, SymbolKind.LocalValue, `%${name}`, functionName) ??
+            getDefinition(parsed, SymbolKind.Label, name, functionName);
         if (!following?.implicit) {
             return;
         }
-        if (parsed.referencesByKey.get(getSymbolKey(SymbolKind.LocalValue, `%${name}`, functionName))?.length) {
+        if (getReferences(parsed, SymbolKind.LocalValue, `%${name}`, functionName).length) {
             throw new Error(`Renaming this value would renumber the unnamed value %${name}, which is used`);
         }
     }
