@@ -64,7 +64,6 @@ interface FunctionScope {
  */
 export interface ParsedDocument {
     definitions: Map<string, SymbolDefinition>;
-    references: SymbolReference[];
     referencesByKey: Map<string, SymbolReference[]>;
     functionScopes: FunctionScope[];
     functionNameByLine: (string | undefined)[];
@@ -129,7 +128,6 @@ export function getSymbolKey(kind: SymbolKind, name: string, functionName?: stri
 function createEmptyParsedDocument(): ParsedDocument {
     return {
         definitions: new Map<string, SymbolDefinition>(),
-        references: [],
         referencesByKey: new Map<string, SymbolReference[]>(),
         functionScopes: [],
         functionNameByLine: [],
@@ -137,12 +135,9 @@ function createEmptyParsedDocument(): ParsedDocument {
 }
 
 function addReference(
-    references: SymbolReference[],
     referencesByKey: Map<string, SymbolReference[]>,
     reference: SymbolReference
 ): void {
-    references.push(reference);
-
     const unscopedKey = getSymbolKey(reference.kind, reference.name);
     addReferenceToIndex(referencesByKey, unscopedKey, reference);
 
@@ -312,7 +307,6 @@ export function parseDocument(
     }
 
     const definitions = new Map<string, SymbolDefinition>();
-    const references: SymbolReference[] = [];
     const referencesByKey = new Map<string, SymbolReference[]>();
     const functionScopes: FunctionScope[] = [];
     const lines: string[] = new Array(document.lineCount);
@@ -391,10 +385,10 @@ export function parseDocument(
         parseDefinitions(line, lineNum, first, definitions, currentFunction, scopeByName);
 
         // Parse references
-        parseReferences(line, lineNum, references, referencesByKey, currentFunction);
+        parseReferences(line, lineNum, referencesByKey, currentFunction);
     }
 
-    const parsed = { definitions, references, referencesByKey, functionScopes, functionNameByLine };
+    const parsed = { definitions, referencesByKey, functionScopes, functionNameByLine };
     documentCache.set(document.uri.toString(), { version: document.version, parsed });
     return parsed;
 }
@@ -658,7 +652,6 @@ function getParameterNameMatch(parameter: string): RegExpExecArray | null {
 function parseReferences(
     line: string,
     lineNum: number,
-    references: SymbolReference[],
     referencesByKey: Map<string, SymbolReference[]>,
     currentFunction: string | null
 ): void {
@@ -671,7 +664,7 @@ function parseReferences(
         globalRefRegex.lastIndex = 0;
         while ((match = globalRefRegex.exec(codePart)) !== null) {
             const fullName = match[0];
-            addReference(references, referencesByKey, {
+            addReference(referencesByKey, {
                 name: fullName,
                 kind: SymbolKind.GlobalValue,
                 range: new vscode.Range(lineNum, match.index, lineNum, match.index + fullName.length),
@@ -685,7 +678,7 @@ function parseReferences(
         localRefRegex.lastIndex = 0;
         while ((match = localRefRegex.exec(codePart)) !== null) {
             const fullName = match[0];
-            addReference(references, referencesByKey, {
+            addReference(referencesByKey, {
                 name: fullName,
                 kind: SymbolKind.LocalValue,
                 range: new vscode.Range(lineNum, match.index, lineNum, match.index + fullName.length),
@@ -701,7 +694,7 @@ function parseReferences(
                 const labelName = match[1];
                 const fullMatch = match[0];
                 const nameStart = match.index + fullMatch.lastIndexOf('%') + 1;
-                addReference(references, referencesByKey, {
+                addReference(referencesByKey, {
                     name: labelName,
                     kind: SymbolKind.Label,
                     range: new vscode.Range(lineNum, nameStart, lineNum, nameStart + labelName.length),
@@ -721,7 +714,7 @@ function parseReferences(
             if (next >= 0 && codePart.charCodeAt(next) === CHAR_EQUALS) {
                 continue;
             }
-            addReference(references, referencesByKey, {
+            addReference(referencesByKey, {
                 name: match[0],
                 kind: SymbolKind.Metadata,
                 range: new vscode.Range(lineNum, match.index, lineNum, match.index + match[0].length),
@@ -735,7 +728,7 @@ function parseReferences(
         attrRegex.lastIndex = 0;
         while ((match = attrRegex.exec(codePart)) !== null) {
             const fullName = match[0];
-            addReference(references, referencesByKey, {
+            addReference(referencesByKey, {
                 name: fullName,
                 kind: SymbolKind.AttributeGroup,
                 range: new vscode.Range(lineNum, match.index, lineNum, match.index + fullName.length),
@@ -750,7 +743,7 @@ function parseReferences(
         while ((match = comdatRefRegex.exec(codePart)) !== null) {
             const name = match[1];
             const nameStart = match.index + match[0].indexOf(name);
-            addReference(references, referencesByKey, {
+            addReference(referencesByKey, {
                 name,
                 kind: SymbolKind.Comdat,
                 range: new vscode.Range(lineNum, nameStart, lineNum, nameStart + name.length),

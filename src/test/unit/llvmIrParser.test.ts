@@ -11,7 +11,9 @@ import * as path from 'path';
 
 // Import parser - vscode is mocked by setup.ts
 import {
+    ParsedDocument,
     SymbolKind,
+    SymbolReference,
     parseDocument,
     getSymbolAtPosition,
     getSymbolKey,
@@ -21,6 +23,15 @@ import {
 // Note: setup.js is copied to out/test/ during test run (see package.json test:unit script)
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { vscodeMock } = require('../setup.js');
+
+function referencesTo(
+    parsed: ParsedDocument,
+    kind: SymbolKind,
+    name: string,
+    functionName?: string
+): readonly SymbolReference[] {
+    return parsed.referencesByKey.get(getSymbolKey(kind, name, functionName)) ?? [];
+}
 
 // Counter for unique document URIs to avoid cache collisions
 let documentCounter = 0;
@@ -432,10 +443,10 @@ declare ptr @malloc(i64)`;
                 const doc = createMockDocument(content);
                 const parsed = parseDocument(doc);
 
-                const globalRefs = parsed.references.filter(r => r.name === '@global_var');
+                const globalRefs = referencesTo(parsed, SymbolKind.GlobalValue, '@global_var');
                 assert.ok(globalRefs.length > 0, 'Reference to @global_var should be found');
 
-                const funcRefs = parsed.references.filter(r => r.name === '@other_func');
+                const funcRefs = referencesTo(parsed, SymbolKind.GlobalValue, '@other_func');
                 assert.ok(funcRefs.length > 0, 'Reference to @other_func should be found');
             });
 
@@ -449,10 +460,10 @@ entry:
                 const doc = createMockDocument(content);
                 const parsed = parseDocument(doc);
 
-                const xRefs = parsed.references.filter(r => r.name === '%x' && r.functionName === '@test');
+                const xRefs = referencesTo(parsed, SymbolKind.LocalValue, '%x', '@test');
                 assert.ok(xRefs.length > 0, 'Reference to %x in @test should be found');
 
-                const yRefs = parsed.references.filter(r => r.name === '%y' && r.functionName === '@test');
+                const yRefs = referencesTo(parsed, SymbolKind.LocalValue, '%y', '@test');
                 assert.ok(yRefs.length > 0, 'Reference to %y in @test should be found');
             });
 
@@ -464,7 +475,7 @@ entry:
                 const doc = createMockDocument(content);
                 const parsed = parseDocument(doc);
 
-                const metaRefs = parsed.references.filter(r => r.name === '!5');
+                const metaRefs = referencesTo(parsed, SymbolKind.Metadata, '!5');
                 assert.ok(metaRefs.length > 0, 'Reference to !5 should be found');
             });
 
@@ -477,10 +488,10 @@ entry:
                 const doc = createMockDocument(content);
                 const parsed = parseDocument(doc);
 
-                const moduleFlagsRefs = parsed.references.filter(r => r.name === '!llvm.module.flags');
+                const moduleFlagsRefs = referencesTo(parsed, SymbolKind.Metadata, '!llvm.module.flags');
                 assert.strictEqual(moduleFlagsRefs.length, 0, 'Dotted metadata definition should not be a reference');
 
-                const identRefs = parsed.references.filter(r => r.name === '!llvm.ident');
+                const identRefs = referencesTo(parsed, SymbolKind.Metadata, '!llvm.ident');
                 assert.strictEqual(identRefs.length, 1, 'Dotted metadata reference should be found');
 
                 const symbol = getSymbolAtPosition(doc, new vscodeMock.Position(0, 3));
@@ -496,7 +507,7 @@ attributes #0 = { nounwind }`;
                 const doc = createMockDocument(content);
                 const parsed = parseDocument(doc);
 
-                const attrRefs = parsed.references.filter(r => r.name === '#0');
+                const attrRefs = referencesTo(parsed, SymbolKind.AttributeGroup, '#0');
                 assert.ok(attrRefs.length > 0, 'Reference to #0 should be found');
             });
         });
@@ -697,7 +708,7 @@ describe('Edge Cases', () => {
         const parsed = parseDocument(doc);
 
         assert.strictEqual(parsed.definitions.size, 0);
-        assert.strictEqual(parsed.references.length, 0);
+        assert.strictEqual(parsed.referencesByKey.size, 0);
     });
 
     it('should handle document with only comments', () => {
@@ -708,7 +719,7 @@ describe('Edge Cases', () => {
         const parsed = parseDocument(doc);
 
         assert.strictEqual(parsed.definitions.size, 0);
-        assert.strictEqual(parsed.references.length, 0);
+        assert.strictEqual(parsed.referencesByKey.size, 0);
     });
 
     it('should handle quoted identifiers', () => {
@@ -782,10 +793,10 @@ entry:
         const doc = createMockDocument(content);
         const parsed = parseDocument(doc);
 
-        assert.strictEqual(parsed.references.some(r => r.name === '@not_global'), false);
-        assert.strictEqual(parsed.references.some(r => r.name === '@comment_global'), false);
-        assert.strictEqual(parsed.references.some(r => r.name === '%comment_local'), false);
-        assert.strictEqual(parsed.references.some(r => r.name === '!comment.meta'), false);
+        assert.strictEqual(referencesTo(parsed, SymbolKind.GlobalValue, '@not_global').length, 0);
+        assert.strictEqual(referencesTo(parsed, SymbolKind.GlobalValue, '@comment_global').length, 0);
+        assert.strictEqual(referencesTo(parsed, SymbolKind.LocalValue, '%comment_local', '@test').length, 0);
+        assert.strictEqual(referencesTo(parsed, SymbolKind.Metadata, '!comment.meta').length, 0);
     });
 
     it('should parse alias, ifunc, and comdat definitions', () => {

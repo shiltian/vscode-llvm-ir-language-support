@@ -91,7 +91,6 @@ describe('LLVM IR Performance Harness', () => {
             parsed = parseDocument(doc);
         });
         assert.ok(parsed, 'Parser should produce a parsed document');
-        assert.ok(parsed!.references.length > 0, 'Synthetic IR should produce references');
         assert.ok(parsed!.referencesByKey.size > 0, 'Parser should populate reference indexes');
 
         clearCache(doc.uri);
