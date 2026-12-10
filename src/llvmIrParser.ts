@@ -183,7 +183,6 @@ function normalizeLines(text: string): string[] {
 
 function getCodeBeforeComment(line: string): string {
     let inString = false;
-    let stringStart = -1;
 
     for (let i = 0; i < line.length; i++) {
         const char = line[i];
@@ -203,11 +202,10 @@ function getCodeBeforeComment(line: string): string {
 
         if (char === '"') {
             inString = true;
-            stringStart = i;
         }
     }
 
-    return stringStart >= 0 || inString ? line : line;
+    return line;
 }
 
 function getReferenceCode(line: string): string {
@@ -767,17 +765,7 @@ export function getFunctionAtPosition(
     parsed: ParsedDocument,
     position: vscode.Position
 ): string | undefined {
-    const functionName = parsed.functionNameByLine[position.line];
-    if (functionName) {
-        return functionName;
-    }
-
-    for (const scope of parsed.functionScopes) {
-        if (position.line >= scope.startLine && position.line <= scope.endLine) {
-            return scope.name;
-        }
-    }
-    return undefined;
+    return parsed.functionNameByLine[position.line];
 }
 
 /**
@@ -1035,32 +1023,6 @@ function extractBalancedParentheses(line: string, startPos: number): string | nu
     }
 
     return null; // No matching closing parenthesis found
-}
-
-/**
- * Convert SymbolKind to vscode.SymbolKind for document symbols
- */
-export function toVSCodeSymbolKind(kind: SymbolKind): vscode.SymbolKind {
-    switch (kind) {
-        case SymbolKind.Function:
-            return vscode.SymbolKind.Function;
-        case SymbolKind.GlobalValue:
-            return vscode.SymbolKind.Variable;
-        case SymbolKind.LocalValue:
-            return vscode.SymbolKind.Variable;
-        case SymbolKind.NamedType:
-            return vscode.SymbolKind.Struct;
-        case SymbolKind.Label:
-            return vscode.SymbolKind.Key;
-        case SymbolKind.Metadata:
-            return vscode.SymbolKind.Property;
-        case SymbolKind.AttributeGroup:
-            return vscode.SymbolKind.Constant;
-        case SymbolKind.Comdat:
-            return vscode.SymbolKind.Module;
-        default:
-            return vscode.SymbolKind.Variable;
-    }
 }
 
 /**
