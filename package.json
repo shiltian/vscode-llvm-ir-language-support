@@ -61,17 +61,19 @@
     "pretest:integration": "npm run compile"
   },
   "devDependencies": {
-    "@types/glob": "^8.1.0",
     "@types/mocha": "^10.0.10",
     "@types/node": "^20.0.0",
     "@types/vscode": "^1.80.0",
     "@vscode/test-electron": "^2.3.8",
-    "glob": "^10.3.10",
-    "mocha": "^11.3.0",
+    "glob": "^15.0.3",
+    "mocha": "^12.0.3",
     "ts-node": "^10.9.2",
     "typescript": "^5.0.0"
   },
   "overrides": {
-    "serialize-javascript": "^7.0.5"
+    "mocha": {
+      "glob": "^15.0.3",
+      "minimatch": "^11.0.12"
+    }
   }
 }
