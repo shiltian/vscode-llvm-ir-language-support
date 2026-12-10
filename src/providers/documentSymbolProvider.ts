@@ -9,9 +9,12 @@ import {
 export class LLVMIRDocumentSymbolProvider implements vscode.DocumentSymbolProvider {
     provideDocumentSymbols(
         document: vscode.TextDocument,
-        _token: vscode.CancellationToken
+        token: vscode.CancellationToken
     ): vscode.ProviderResult<vscode.SymbolInformation[] | vscode.DocumentSymbol[]> {
-        const parsed = parseDocument(document);
+        const parsed = parseDocument(document, token);
+        if (token.isCancellationRequested) {
+            return null;
+        }
         const symbols: vscode.DocumentSymbol[] = [];
 
         // Group symbols by kind for better organization

@@ -100,6 +100,17 @@ entry:
         assert.strictEqual(symbols.filter(symbol => symbol.name === '@global').length, 1);
     });
 
+    it('should stop listing document symbols when cancelled', () => {
+        const doc = createMockDocument(`define void @f() {
+  ret void
+}`);
+        const provider = new LLVMIRDocumentSymbolProvider();
+        const cancelledToken = { isCancellationRequested: true } as any;
+
+        assert.strictEqual(provider.provideDocumentSymbols(doc, cancelledToken), null);
+        assert.strictEqual((provider.provideDocumentSymbols(doc, activeToken) as any[]).length, 1, 'The cancelled parse is not cached');
+    });
+
     it('should cover the closing brace in function symbol ranges', () => {
         const doc = createMockDocument(`define void @f() {
 entry:
