@@ -390,7 +390,8 @@ define void @f() comdat {
 }
 define void @f.extra() comdat($f) {
   ret void
-}`);
+}
+$orphan = comdat any`);
         const rename = new LLVMIRRenameProvider();
         const renameEdits = (line: number, character: number, newName: string) => {
             const edits = rename.provideRenameEdits(doc, new vscodeMock.Position(line, character), newName, activeToken);
@@ -405,7 +406,7 @@ define void @f.extra() comdat($f) {
         assert.deepStrictEqual(renameEdits(3, 1, 'k'), ['0:1:g=k', '3:1:g=k', '4:33:g=k'], 'The global takes its comdat along');
         assert.deepStrictEqual(renameEdits(6, 13, 'ff'), ['1:1:f=ff', '6:13:f=ff', '9:31:f=ff']);
         assert.deepStrictEqual(renameEdits(4, 1, 'y'), ['4:1:g.extra=y'], 'An explicit comdat keeps its name');
-        assert.throws(() => renameEdits(3, 1, 'h'), /Comdat \$h already exists/);
+        assert.throws(() => renameEdits(3, 1, 'orphan'), /Comdat \$orphan already exists/);
     });
 
     it('should not find symbols inside quoted names', () => {
@@ -448,6 +449,44 @@ define i32 @f() {
         assert.ok(big.includes('\n@big = global [2000 x i32] [i32 0, i32 0, '));
         assert.ok(big.includes(' …\n'));
         assert.ok(hoverText(4, 22).includes('\n@small = global i32 0\n'), 'Short definitions are shown whole');
+    });
+
+    it('should reject renames to a name that is already taken', () => {
+        const doc = createMockDocument(`%T = type { i32 }
+%U = type { i64 }
+$c = comdat any
+$d = comdat any
+@g = global i32 0, comdat($c)
+@h = global i32 1, comdat($d)
+define void @f(i32 %a, i32 %b) #0 {
+entry:
+  %"a b" = add i32 %a, %b, !custom !0
+  br label %bb
+bb:
+  %t = alloca %T
+  ret void, !custom !1
+}
+define void @other(i32 %c) #1 {
+  ret void
+}
+attributes #0 = { nounwind }
+attributes #1 = { noinline }
+!0 = !{}
+!1 = !{}`);
+        const rename = (line: number, character: number, newName: string) =>
+            new LLVMIRRenameProvider().provideRenameEdits(doc, new vscodeMock.Position(line, character), newName, activeToken);
+
+        for (const [line, character, newName] of [
+            [6, 21, 'b'], [6, 21, 'bb'], [10, 0, 'a'], [9, 13, 'b'], [8, 4, 'b'],
+            [4, 1, 'f'], [6, 13, 'h'], [0, 1, 'U'], [19, 1, '1'], [17, 12, '1'], [2, 1, 'd'],
+        ] as const) {
+            assert.throws(() => rename(line, character, newName), /already exists/, `Renaming ${line}:${character} to ${newName}`);
+        }
+
+        assert.ok(rename(6, 21, 'c'), 'A local of another function does not collide');
+        assert.ok(rename(0, 1, 'a'), 'Types and locals do not collide');
+        assert.ok(rename(4, 1, 'c'), 'Globals and comdats do not collide');
+        assert.ok(rename(6, 21, 'a'), 'Renaming to the same name');
     });
 
     it('should only highlight numbered metadata uses', () => {

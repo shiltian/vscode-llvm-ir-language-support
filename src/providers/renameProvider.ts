@@ -5,6 +5,7 @@ import {
     getSymbolKey,
     ParsedDocument,
     resolveSymbol,
+    SymbolDefinition,
     SymbolKind,
 } from '../llvmIrParser';
 
@@ -107,6 +108,45 @@ function getImplicitComdatLocations(
     return locations;
 }
 
+/**
+ * Reject a new name that another symbol in the same namespace already has. Locals and
+ * labels share one per function, and globals and functions share one. A quoted name is
+ * the same as the unquoted one.
+ */
+function validateNameIsFree(
+    parsed: ParsedDocument,
+    kind: SymbolKind,
+    newName: string,
+    definition: SymbolDefinition | undefined,
+    functionName: string | undefined
+): void {
+    const keys: string[] = [];
+    for (const name of [newName, `"${newName}"`]) {
+        switch (kind) {
+            case SymbolKind.LocalValue:
+            case SymbolKind.Label:
+                keys.push(
+                    getSymbolKey(SymbolKind.LocalValue, `%${name}`, functionName),
+                    getSymbolKey(SymbolKind.Label, name, functionName)
+                );
+                break;
+            case SymbolKind.GlobalValue:
+            case SymbolKind.Function:
+                keys.push(getSymbolKey(SymbolKind.GlobalValue, `@${name}`), getSymbolKey(SymbolKind.Function, `@${name}`));
+                break;
+            default:
+                keys.push(getSymbolKey(kind, getSymbolPrefix(kind, name) + name));
+        }
+    }
+
+    for (const key of keys) {
+        const existing = parsed.definitions.get(key);
+        if (existing && existing !== definition) {
+            throw new Error(`${existing.name} already exists`);
+        }
+    }
+}
+
 function validateNewName(kind: SymbolKind, oldName: string, newName: string): void {
     if (newName.length === 0) {
         throw new Error('New name cannot be empty');
@@ -205,6 +245,7 @@ export class LLVMIRRenameProvider implements vscode.RenameProvider {
             throw new Error('Cannot rename an implicitly numbered value');
         }
         validateNewName(actualKind, definition?.name || symbol.name, newName);
+        validateNameIsFree(parsed, actualKind, newName, definition, definition?.functionName ?? symbol.functionName);
 
         // Collect all locations that need to be renamed
         const locationsToRename: { range: vscode.Range; fullName: string }[] = [];
