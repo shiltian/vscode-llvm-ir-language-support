@@ -105,6 +105,8 @@ const LABEL_PREFIX_REGEX = new RegExp(`^(\\s*)(${LABEL_NAME_PATTERN}):`);
 const METADATA_DEFINITION_REGEX = new RegExp(`^\\s*(${METADATA_NAME_PATTERN})\\s*=`);
 const ATTRIBUTE_GROUP_DEFINITION_REGEX = new RegExp(`^\\s*attributes\\s+(${ATTRIBUTE_GROUP_PATTERN})\\s*=`);
 const COMDAT_DEFINITION_REGEX = new RegExp(`^\\s*(${COMDAT_NAME_PATTERN})\\s*=\\s*comdat\\b`);
+const MODULE_KEYWORD_REGEX =
+    /^\s*(?:attributes\s+#|declare\s|module\s+asm\b|source_filename\s*=|target\s+(?:datalayout|triple)\b)/;
 
 // Token patterns. These are global regexes with shared lastIndex state: reset it
 // before every scan and never nest two scans that use the same instance.
@@ -189,6 +191,9 @@ const CHAR_EQUALS = 61;
 const CHAR_AT = 64;
 const CHAR_LOWER_A = 97;
 const CHAR_LOWER_D = 100;
+const CHAR_LOWER_M = 109;
+const CHAR_LOWER_S = 115;
+const CHAR_LOWER_T = 116;
 const CHAR_OPEN_BRACE = 123;
 const CHAR_CLOSE_BRACE = 125;
 
@@ -275,6 +280,30 @@ function getReferenceCode(line: string): string {
     }
 }
 
+/**
+ * Whether a line can only appear outside functions.
+ */
+function isModuleLevelLine(line: string, first: number): boolean {
+    switch (line.charCodeAt(first)) {
+        case CHAR_AT:
+            return GLOBAL_DEFINITION_REGEX.test(line);
+        case CHAR_EXCLAMATION:
+            return METADATA_DEFINITION_REGEX.test(line);
+        case CHAR_DOLLAR:
+            return COMDAT_DEFINITION_REGEX.test(line);
+        case CHAR_PERCENT:
+            return line.includes('type', first) && TYPE_DEFINITION_REGEX.test(line);
+        case CHAR_LOWER_A:
+        case CHAR_LOWER_D:
+        case CHAR_LOWER_M:
+        case CHAR_LOWER_S:
+        case CHAR_LOWER_T:
+            return MODULE_KEYWORD_REGEX.test(line);
+        default:
+            return false;
+    }
+}
+
 function countBracesOutsideStringsAndComments(line: string): number {
     if (line.indexOf('{') < 0 && line.indexOf('}') < 0) {
         return 0;
@@ -319,10 +348,16 @@ export function parseDocument(
         lines[lineNum] = getLineText(document, lineNum);
     }
 
-    // First pass: find all function boundaries
+    // First pass: find all function boundaries. A function that is never closed, which
+    // is normal while typing, ends where the next function or module-level line starts.
     let currentFunction: string | null = null;
     let functionStartLine = -1;
     let braceDepth = 0;
+    let bodyStarted = false;
+    const closeFunction = (endLine: number) => {
+        functionScopes.push({ name: currentFunction as string, startLine: functionStartLine, endLine });
+        currentFunction = null;
+    };
 
     for (let lineNum = 0; lineNum < lines.length; lineNum++) {
         if (token?.isCancellationRequested) {
@@ -339,26 +374,31 @@ export function parseDocument(
 
         // Function definition start: define ... @name(...) ... {
         const funcMatch = line.charCodeAt(first) === CHAR_LOWER_D ? FUNCTION_DEFINITION_REGEX.exec(line) : null;
-        if (funcMatch && currentFunction === null) {
+        if (funcMatch) {
+            if (currentFunction !== null) {
+                closeFunction(lineNum - 1);
+            }
             currentFunction = funcMatch[1];
             functionStartLine = lineNum;
-            braceDepth = 0; // Will be counted below
+            braceDepth = 0;
+            bodyStarted = false;
+        } else if (currentFunction !== null && isModuleLevelLine(line, first)) {
+            closeFunction(lineNum - 1);
         }
 
-        // Track braces for function body
+        // Track braces for function body. The header can span several lines and contain
+        // struct types, so the body starts once a line ends inside braces.
         if (currentFunction !== null) {
             braceDepth += countBracesOutsideStringsAndComments(line);
-
-            if (braceDepth === 0 && functionStartLine >= 0) {
-                functionScopes.push({
-                    name: currentFunction,
-                    startLine: functionStartLine,
-                    endLine: lineNum,
-                });
-                currentFunction = null;
-                functionStartLine = -1;
+            if (braceDepth > 0) {
+                bodyStarted = true;
+            } else if (bodyStarted) {
+                closeFunction(lineNum);
             }
         }
+    }
+    if (currentFunction !== null) {
+        closeFunction(lines.length - 1);
     }
 
     const functionNameByLine = buildFunctionNameByLine(lines.length, functionScopes);

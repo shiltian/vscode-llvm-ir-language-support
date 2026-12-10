@@ -4,6 +4,7 @@
 
 import * as assert from 'assert';
 
+import { LLVMIRDefinitionProvider } from '../../providers/definitionProvider';
 import { LLVMIRDocumentHighlightProvider } from '../../providers/documentHighlightProvider';
 import { LLVMIRDocumentSymbolProvider } from '../../providers/documentSymbolProvider';
 import { LLVMIRReferenceProvider } from '../../providers/referenceProvider';
@@ -59,6 +60,15 @@ function highlightTexts(doc: any, line: number, character: number): string[] | n
         activeToken
     ) as any[] | null;
     return rangeTexts(doc, highlights);
+}
+
+function definitionText(doc: any, line: number, character: number): string | null {
+    const location = new LLVMIRDefinitionProvider().provideDefinition(
+        doc,
+        new vscodeMock.Position(line, character),
+        activeToken
+    ) as any;
+    return location ? rangeTexts(doc, [location])![0] : null;
 }
 
 function referenceTexts(doc: any, line: number, character: number, includeDeclaration = true): string[] | null {
@@ -174,6 +184,54 @@ exit:
         assert.deepStrictEqual(referenceTexts(doc, 3, 1), loop, 'References from the label definition');
         assert.deepStrictEqual(referenceTexts(doc, 6, 36), loop, 'References from a phi incoming block');
         assert.deepStrictEqual(referenceTexts(doc, 1, 1, false), ['6:20:%entry']);
+    });
+
+    it('should scope functions whose body starts after the define line', () => {
+        const nextLine = createMockDocument(`define i64 @foo (i64 %a, i64 %b)
+{
+  %1 = sub i64 %a, %b
+  ret i64 %1
+}
+define i64 @bar(i64 %a) {
+  ret i64 %a
+}`);
+        assert.deepStrictEqual(referenceTexts(nextLine, 2, 16), ['0:21:%a', '2:15:%a']);
+
+        const multiLine = createMockDocument(`define { i32, i32 } @f(i32 %x,
+                       i32 %y) {
+entry:
+  %s = add i32 %x, %y
+  %r = insertvalue { i32, i32 } undef, i32 %s, 0
+  ret { i32, i32 } %r
+}
+define void @g() { ret void }
+@h = global i32 0
+define i32 @k(i32 %s, i32 %x) {
+  ret i32 %s
+}`);
+        assert.deepStrictEqual(referenceTexts(multiLine, 3, 16), ['0:27:%x', '3:15:%x']);
+        assert.deepStrictEqual(referenceTexts(multiLine, 4, 44), ['3:2:%s', '4:43:%s']);
+        assert.deepStrictEqual(referenceTexts(multiLine, 5, 20), ['4:2:%r', '5:19:%r']);
+    });
+
+    it('should end an unclosed function where the next one or module-level code starts', () => {
+        const doc = createMockDocument(`define i32 @broken(i32 %a) {
+entry:
+  %x = add i32 %a, 1
+declare void @use(ptr %a)
+define i32 @next(i32 %a) {
+entry:
+  %y = add i32 %a, 2
+  ret i32 %y
+}
+define i32 @typing(i32 %a) {
+entry:
+  %z = add i32 %a, 3`);
+
+        assert.deepStrictEqual(referenceTexts(doc, 2, 16), ['0:23:%a', '2:15:%a'], 'Locals of the unclosed function');
+        assert.strictEqual(definitionText(doc, 3, 23), null, 'A declaration is outside the unclosed function');
+        assert.deepStrictEqual(referenceTexts(doc, 6, 16), ['4:21:%a', '6:15:%a'], 'Locals of the next function');
+        assert.deepStrictEqual(referenceTexts(doc, 11, 16), ['11:15:%a', '9:23:%a'], 'Locals of a function being typed');
     });
 
     it('should only highlight numbered metadata uses', () => {
