@@ -5,6 +5,9 @@ import {
     SymbolKind,
 } from '../llvmIrParser';
 
+/** A definition line can hold a huge initializer, which a hover cannot usefully show. */
+const MAX_DEFINITION_LENGTH = 1000;
+
 export class LLVMIRHoverProvider implements vscode.HoverProvider {
     provideHover(
         document: vscode.TextDocument,
@@ -30,7 +33,11 @@ export class LLVMIRHoverProvider implements vscode.HoverProvider {
         markdown.appendMarkdown(`**${kindName}**\n\n`);
 
         // Add the definition line as code
-        markdown.appendCodeblock(definition.detail || definition.name, 'llvm-ir');
+        const text = definition.detail || definition.name;
+        markdown.appendCodeblock(
+            text.length > MAX_DEFINITION_LENGTH ? text.substring(0, MAX_DEFINITION_LENGTH) + ' …' : text,
+            'llvm-ir'
+        );
 
         // Add location info
         const line = definition.selectionRange.start.line + 1;

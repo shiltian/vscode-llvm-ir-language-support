@@ -131,6 +131,31 @@ class MockWorkspaceEdit {
     }
 }
 
+// MarkdownString class
+class MockMarkdownString {
+    constructor(value = '') {
+        this.value = value;
+    }
+
+    appendMarkdown(value) {
+        this.value += value;
+        return this;
+    }
+
+    appendCodeblock(code, language) {
+        this.value += '\n```' + language + '\n' + code + '\n```\n';
+        return this;
+    }
+}
+
+// Hover class
+class MockHover {
+    constructor(contents, range) {
+        this.contents = contents;
+        this.range = range;
+    }
+}
+
 // Disposable class
 class MockDisposable {
     constructor(callOnDispose = () => {}) {
@@ -172,6 +197,8 @@ const vscodeMock = {
     DocumentSymbol: MockDocumentSymbol,
     TextEdit: MockTextEdit,
     WorkspaceEdit: MockWorkspaceEdit,
+    MarkdownString: MockMarkdownString,
+    Hover: MockHover,
     Disposable: MockDisposable,
     EventEmitter: MockEventEmitter,
 

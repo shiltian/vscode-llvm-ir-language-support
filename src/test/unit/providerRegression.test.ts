@@ -8,6 +8,7 @@ import { getRawSymbolAtPosition } from '../../llvmIrParser';
 import { LLVMIRDefinitionProvider } from '../../providers/definitionProvider';
 import { LLVMIRDocumentHighlightProvider } from '../../providers/documentHighlightProvider';
 import { LLVMIRDocumentSymbolProvider } from '../../providers/documentSymbolProvider';
+import { LLVMIRHoverProvider } from '../../providers/hoverProvider';
 import { LLVMIRReferenceProvider } from '../../providers/referenceProvider';
 import { LLVMIRRenameProvider } from '../../providers/renameProvider';
 
@@ -425,6 +426,28 @@ attributes #0 = { nounwind }
 
         const edits = new LLVMIRRenameProvider().provideRenameEdits(doc, new vscodeMock.Position(2, 24), 'c d', activeToken);
         assert.deepStrictEqual(rangeTexts(doc, (edits as any).get(doc.uri)), ['1:25:a, b', '2:24:a, b']);
+    });
+
+    it('should cut off long definitions in hovers', () => {
+        const initializer = Array(2000).fill('i32 0').join(', ');
+        const doc = createMockDocument(`@big = global [2000 x i32] [${initializer}]
+@small = global i32 0
+define i32 @f() {
+  %a = load i32, ptr @big
+  %b = load i32, ptr @small
+  ret i32 %a
+}`);
+        const hoverText = (line: number, character: number) => (new LLVMIRHoverProvider().provideHover(
+            doc,
+            new vscodeMock.Position(line, character),
+            activeToken
+        ) as any).contents.value as string;
+
+        const big = hoverText(3, 22);
+        assert.ok(big.length < 1200, `Hover is ${big.length} characters long`);
+        assert.ok(big.includes('\n@big = global [2000 x i32] [i32 0, i32 0, '));
+        assert.ok(big.includes(' …\n'));
+        assert.ok(hoverText(4, 22).includes('\n@small = global i32 0\n'), 'Short definitions are shown whole');
     });
 
     it('should only highlight numbered metadata uses', () => {
