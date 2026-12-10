@@ -138,9 +138,8 @@ entry:
         const provider = new LLVMIRRenameProvider();
         const edits = provider.provideRenameEdits(doc, new vscodeMock.Position(2, 4), 'renamed', activeToken);
 
-        assert.ok(edits, 'Rename should produce edits');
         const fileEdits = (edits as any).get(doc.uri);
-        assert.ok(fileEdits.length >= 2, 'Rename should edit definition and references');
+        assert.deepStrictEqual(rangeTexts(doc, fileEdits), ['2:3:value', '3:11:value']);
         assert.ok(fileEdits.every((edit: any) => edit.newText === 'renamed'));
     });
 
@@ -169,14 +168,9 @@ entry:
         const provider = new LLVMIRRenameProvider();
         const edits = provider.provideRenameEdits(doc, new vscodeMock.Position(0, 15), 'baz qux', activeToken);
 
-        assert.ok(edits, 'Quoted rename should produce edits');
         const fileEdits = (edits as any).get(doc.uri);
-        assert.ok(fileEdits.length >= 2, 'Quoted rename should edit definition and reference');
+        assert.deepStrictEqual(rangeTexts(doc, fileEdits), ['0:14:foo bar', '2:14:foo bar'], 'Only the inside of the quotes');
         assert.ok(fileEdits.every((edit: any) => edit.newText === 'baz qux'));
-        assert.ok(
-            fileEdits.every((edit: any) => edit.range.start.character > 0),
-            'Rename ranges should target the quoted identifier interior'
-        );
     });
 
     it('should rename label definitions and label references', () => {
@@ -190,9 +184,8 @@ exit:
         const provider = new LLVMIRRenameProvider();
         const edits = provider.provideRenameEdits(doc, new vscodeMock.Position(3, 1), 'done', activeToken);
 
-        assert.ok(edits, 'Label rename should produce edits');
         const fileEdits = (edits as any).get(doc.uri);
-        assert.ok(fileEdits.length >= 2, 'Label rename should edit definition and branch reference');
+        assert.deepStrictEqual(rangeTexts(doc, fileEdits), ['2:12:exit', '3:0:exit']);
         assert.ok(fileEdits.every((edit: any) => edit.newText === 'done'));
     });
 

@@ -34,6 +34,16 @@ function referencesTo(
     return parsed.referencesByKey.get(getSymbolKey(kind, name, functionName)) ?? [];
 }
 
+/**
+ * Ranges as sorted `line:character:text` strings.
+ */
+function rangeTexts(doc: any, items: readonly { range: any }[]): string[] {
+    return items.map(({ range }) => {
+        const text = doc.lineAt(range.start.line).text.substring(range.start.character, range.end.character);
+        return `${range.start.line}:${range.start.character}:${text}`;
+    }).sort();
+}
+
 // Counter for unique document URIs to avoid cache collisions
 let documentCounter = 0;
 
@@ -445,10 +455,10 @@ declare ptr @malloc(i64)`;
                 const parsed = parseDocument(doc);
 
                 const globalRefs = referencesTo(parsed, SymbolKind.GlobalValue, '@global_var');
-                assert.ok(globalRefs.length > 0, 'Reference to @global_var should be found');
+                assert.deepStrictEqual(rangeTexts(doc, globalRefs), ['1:23:@global_var']);
 
                 const funcRefs = referencesTo(parsed, SymbolKind.GlobalValue, '@other_func');
-                assert.ok(funcRefs.length > 0, 'Reference to @other_func should be found');
+                assert.deepStrictEqual(rangeTexts(doc, funcRefs), ['2:12:@other_func']);
             });
 
             it('should parse local references with function scope', () => {
@@ -462,10 +472,11 @@ entry:
                 const parsed = parseDocument(doc);
 
                 const xRefs = referencesTo(parsed, SymbolKind.LocalValue, '%x', '@test');
-                assert.ok(xRefs.length > 0, 'Reference to %x in @test should be found');
+                assert.deepStrictEqual(rangeTexts(doc, xRefs), ['2:2:%x', '3:15:%x']);
 
                 const yRefs = referencesTo(parsed, SymbolKind.LocalValue, '%y', '@test');
-                assert.ok(yRefs.length > 0, 'Reference to %y in @test should be found');
+                assert.deepStrictEqual(rangeTexts(doc, yRefs), ['3:2:%y', '4:10:%y']);
+                assert.deepStrictEqual(referencesTo(parsed, SymbolKind.LocalValue, '%x'), [], 'Locals are only indexed per function');
             });
 
             it('should parse metadata references', () => {
@@ -477,7 +488,7 @@ entry:
                 const parsed = parseDocument(doc);
 
                 const metaRefs = referencesTo(parsed, SymbolKind.Metadata, '!5');
-                assert.ok(metaRefs.length > 0, 'Reference to !5 should be found');
+                assert.deepStrictEqual(rangeTexts(doc, metaRefs), ['0:25:!5'], 'The definition is not a reference');
             });
 
             it('should only index numbered metadata as references', () => {
@@ -518,7 +529,7 @@ attributes #0 = { nounwind }`;
                 const parsed = parseDocument(doc);
 
                 const attrRefs = referencesTo(parsed, SymbolKind.AttributeGroup, '#0');
-                assert.ok(attrRefs.length > 0, 'Reference to #0 should be found');
+                assert.deepStrictEqual(rangeTexts(doc, attrRefs), ['0:20:#0', '3:11:#0']);
             });
         });
 
